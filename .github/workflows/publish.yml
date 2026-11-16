@@ -1,0 +1,88 @@
+# Publishes @mailstest/playwright to npm when a v<version> tag is pushed, by
+# npm trusted publishing: npm trades the publish job's OIDC token for a
+# one-time publish credential and attests the tarball's provenance to this
+# repository's commit and this workflow, so no npm token exists anywhere.
+# npm's trusted publisher names this file and the `npm` environment, so
+# neither is ever renamed; the environment's required reviewer approves each
+# run once the build job is green.
+#
+# The build job installs, type-checks, tests, packs and pack-smokes the
+# tarball, and can mint no token. The publish job, the only one that can,
+# runs no dependency code: it checks that the tarball it downloads is the one
+# the build job packed, and publishes it.
+name: Publish
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.0
+      - name: The tag names the manifest's version
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - name: The manifest is publishable and names this repository
+        run: node -e "const p = require('./package.json'); if (p.private || p.repository?.url !== 'git+https://github.com/mailstest/playwright.git') process.exit(1)"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm test
+      # The integrity is taken before pack-smoke runs the suite's registry
+      # installs, so a tarball changed after it fails the publish job's check
+      - id: pack
+        run: |
+          set -euo pipefail
+          pnpm pack --pack-destination "$RUNNER_TEMP/pkg"
+          t=$(ls "$RUNNER_TEMP"/pkg/*.tgz)
+          echo "integrity=sha512-$(openssl dgst -sha512 -binary "$t" | base64 -w0)" >>"$GITHUB_OUTPUT"
+      - run: pnpm exec sh scripts/pack-smoke.sh "$RUNNER_TEMP"/pkg/*.tgz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tarball
+          path: ${{ runner.temp }}/pkg/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    # GitHub-hosted: trusted publishing refuses a self-hosted runner
+    runs-on: ubuntu-26.04
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: tarball
+          path: ${{ runner.temp }}/pkg
+      # Trusted publishing needs Node 22.14+ and npm 11.5.1+; Node 26.13.0
+      # bundles npm 11.20.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.0
+      - name: Publish the tested tarball
+        env:
+          PACKED: ${{ needs.build.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          t=$(ls "$RUNNER_TEMP"/pkg/*.tgz)
+          got="sha512-$(openssl dgst -sha512 -binary "$t" | base64 -w0)"
+          # npm view's dist.integrity must equal this line after the publish
+          echo "integrity: $got"
+          test "$got" = "$PACKED"
+          npm publish "$t" --provenance --access public

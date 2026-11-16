@@ -1,0 +1,88 @@
+{
+  "name": "@mailstest/playwright",
+  "version": "0.1.0",
+  "description": "Catch the email your app sends in a Playwright test and assert on it: an address per test, a blocking wait, one matcher",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mailstest/playwright.git"
+  },
+  "homepage": "https://github.com/mailstest/playwright#readme",
+  "bugs": {
+    "url": "https://github.com/mailstest/playwright/issues"
+  },
+  "keywords": [
+    "playwright",
+    "email-testing",
+    "magic-link",
+    "otp",
+    "e2e",
+    "ci",
+    "resend",
+    "sendgrid"
+  ],
+  "type": "module",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts",
+    "./fixtures": "./src/fixtures.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "types": "./dist/index.d.ts",
+    "typesVersions": {
+      "*": {
+        "client": [
+          "dist/client.d.ts"
+        ],
+        "fixtures": [
+          "dist/fixtures.d.ts"
+        ]
+      }
+    },
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./client": {
+        "types": "./dist/client.d.ts",
+        "default": "./dist/client.js"
+      },
+      "./fixtures": {
+        "types": "./dist/fixtures.d.ts",
+        "default": "./dist/fixtures.js"
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test 'src/**/*.test.ts'",
+    "build": "tsdown",
+    "prepack": "tsdown"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@playwright/test": "^1.64.0"
+  },
+  "peerDependenciesMeta": {
+    "@playwright/test": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/node": "26.6.6",
+    "tsdown": "0.23.5",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}

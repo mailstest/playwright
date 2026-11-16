@@ -1,0 +1,5 @@
+# pnpm settings; this package is the workspace's only project. pnpm fails an
+# install whose dependencies run an unapproved build script, and esbuild's,
+# under tsx, only fetches its prebuilt binary.
+allowBuilds:
+  esbuild: true
