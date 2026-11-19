@@ -302,7 +302,7 @@ test('the fixture timeout covers setup and one bounded teardown', () => {
 
 test('the documented Playwright configuration compiles as written', () => {
   // A `defineConfig` types its own `use` block, and a fixture declared in
-  // another module does not widen it — so the README's form carries the
+  // another module does not widen it — so the reference's form carries the
   // generic. This is a COMPILE-time claim: the lane's typecheck is what fails
   // if the exported option shape stops matching what a suite must write.
   const config = defineConfig<MailstestOptions>({

@@ -39,7 +39,7 @@ export type ApiKeyReveal = z.infer<typeof schemas.apiKeyRevealResponse>;
 export type ApiKeyIssuance = Extract<ApiKeyReveal, { replayed: false }>;
 
 // Bumped together with package.json's version; a unit test holds the two equal.
-const SDK_VERSION = '0.1.0';
+const SDK_VERSION = '0.1.1';
 // Names the client family and version in every request; it carries no secret.
 const USER_AGENT = `mailstest-playwright/${SDK_VERSION} node/${process.versions.node.split('.')[0]}`;
 
@@ -91,10 +91,14 @@ export class MailstestScopeError extends Error {
   }
 }
 
+/** The server scope's fold, copied so the package carries no server code: each code point's Unicode simple lowercase mapping, one code point to one (Σ to σ wherever it stands, İ to i). */
+const fold = (s: string): string =>
+  s.replaceAll('\u0130', 'i').replaceAll('\u03a3', '\u03c3').toLowerCase();
+
 function assertDeliveredTo(to: string, messages: MessageSummary[]): void {
-  const want = to.toLowerCase();
+  const want = fold(to);
   for (const m of messages) {
-    if (!m.deliveredTo.some((a) => a.toLowerCase() === want)) {
+    if (!m.deliveredTo.some((a) => fold(a) === want)) {
       throw new MailstestScopeError(
         `mailstest: a read scoped to to=${to} returned message ${m.id}, which was not delivered to ${to}`,
       );

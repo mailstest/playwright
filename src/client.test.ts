@@ -802,7 +802,7 @@ function msg(id: string, deliveredTo: string[]) {
   };
 }
 
-function scoped(answer: (url: URL, method: string) => unknown) {
+function scoped(answer: (url: URL, method: string) => unknown, address = ADDR) {
   const urls: URL[] = [];
   const client = createClient({
     baseUrl: 'http://x/',
@@ -813,7 +813,7 @@ function scoped(answer: (url: URL, method: string) => unknown) {
       return Response.json(answer(u, init?.method ?? 'GET'));
     }) as typeof fetch,
   });
-  return { urls, handle: client.inbox('in_1').recipient(ADDR) };
+  return { urls, handle: client.inbox('in_1').recipient(address) };
 }
 
 test('a recipient handle names its inbox and address and links the dashboard filtered to it', () => {
@@ -858,6 +858,27 @@ test('a scoped read accepts mail delivered to the address in any letter case, an
     (await handle.listMessages()).map((m) => m.id),
     ['m2', 'm1'],
   );
+});
+
+test('a scoped read folds letter case one code point to one code point, as the server scope does', async () => {
+  const page = () => ({
+    messages: [msg('m1', ['ΑΣ@x.io', 'İNFO@x.io'])],
+    nextCursor: null,
+  });
+  for (const to of ['ασ@x.io', 'info@x.io']) {
+    assert.deepEqual(
+      (await scoped(page, to).handle.listMessages()).map((m) => m.id),
+      ['m1'],
+      to,
+    );
+  }
+  for (const to of ['ας@x.io', 'i\u0307nfo@x.io']) {
+    await assert.rejects(
+      scoped(page, to).handle.listMessages(),
+      MailstestScopeError,
+      to,
+    );
+  }
 });
 
 test('a scoped list or wait that returns mail not delivered to the address throws MailstestScopeError naming it', async () => {
