@@ -738,3 +738,43 @@ test('on the fixture handle, no to fails at once before any read, naming to', as
   );
   assert.equal(reads, 0);
 });
+
+test('a timeout over the 15-minute cap rejects with the RangeError before any request', async () => {
+  const boom = (): never => {
+    throw new Error('no request may be made');
+  };
+  const inbox: InboxHandle = {
+    id: 'in_1',
+    recipient: unusedRecipient,
+    listMessagesPage: boom,
+    listMessages: boom,
+    getMessage: boom,
+    getLinks: boom,
+    waitForEmail: boom,
+    redactSecrets: (text: string) => text,
+  } as unknown as InboxHandle;
+  await assert.rejects(
+    receiveEmail(inbox, { subject: 'x' }, { timeout: 900_001 }),
+    (e: unknown) =>
+      e instanceof RangeError &&
+      e.message ===
+        'toReceiveEmail: a timeout of 900001 ms is over the 15-minute cap (900000 ms)',
+  );
+});
+
+test('a timeout of exactly 900000 ms is accepted by toReceiveEmail', async () => {
+  const inbox = fakeInbox({
+    async listMessages() {
+      return [];
+    },
+    async waitForEmail() {
+      return { timedOut: true, message: null };
+    },
+  });
+  const outcome = await receiveEmail(
+    inbox,
+    { subject: 'x' },
+    { timeout: 900_000 },
+  );
+  assert.equal(outcome.pass, false);
+});

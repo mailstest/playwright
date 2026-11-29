@@ -1102,3 +1102,165 @@ test('every verb names the SDK in exactly one User-Agent: the package version an
     for (const ua of seen) assert.equal(ua, expected, verb);
   }
 });
+
+// A 429 that only asks for time (rate-limited, too-many-waits) is sent again
+// once after Retry-After; the timer is the mocked one, ticked by the test.
+const refused = (retryAfter?: string, slug = 'rate-limited') =>
+  new Response(`{"error":"${slug}"}`, {
+    status: 429,
+    headers: retryAfter === undefined ? {} : { 'retry-after': retryAfter },
+  });
+const limits = { ring: 1, retentionDays: 1, inboxes: 1, maxMessageBytes: 1 };
+const empty = () => Response.json({ inboxes: [], limits });
+
+async function settleAfter<T>(p: Promise<T>, ms: number): Promise<T> {
+  await new Promise((r) => setImmediate(r));
+  mock.timers.tick(ms);
+  return p;
+}
+
+test('a read that meets one 429 retries once after Retry-After and answers', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const answers = [refused('3'), empty()];
+    let calls = 0;
+    const client = createClient({
+      baseUrl: 'http://x',
+      apiKey: 'mtst_api_secret',
+      fetchImpl: async () => answers[calls++] as Response,
+    });
+    const p = client.listInboxes();
+    await new Promise((r) => setImmediate(r));
+    mock.timers.tick(2_999);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls, 1, 'not before Retry-After');
+    assert.deepEqual(await settleAfter(p, 1), []);
+    assert.equal(calls, 2);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a second 429 is raised, with its Retry-After parsed', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let calls = 0;
+    const client = createClient({
+      baseUrl: 'http://x',
+      apiKey: 'mtst_api_secret',
+      fetchImpl: async () => {
+        calls++;
+        return refused('2');
+      },
+    });
+    const assertion = assert.rejects(
+      settleAfter(client.listInboxes(), 10_000),
+      (err: unknown) => {
+        assert.ok(err instanceof MailstestApiError);
+        assert.equal(err.status, 429);
+        assert.equal(err.retryAfterMs, 2_000);
+        return true;
+      },
+    );
+    await new Promise((r) => setImmediate(r));
+    mock.timers.tick(10_000);
+    await new Promise((r) => setImmediate(r));
+    mock.timers.tick(10_000);
+    await assertion;
+    assert.equal(calls, 2);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a 429 without Retry-After retries after 1 s; an HTTP-date Retry-After reads as none', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const answers = [refused('Wed, 21 Oct 2026 07:28:00 GMT'), empty()];
+    let calls = 0;
+    const client = createClient({
+      baseUrl: 'http://x',
+      apiKey: 'mtst_api_secret',
+      fetchImpl: async () => answers[calls++] as Response,
+    });
+    const p = client.listInboxes();
+    await new Promise((r) => setImmediate(r));
+    mock.timers.tick(999);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls, 1);
+    assert.deepEqual(await settleAfter(p, 1), []);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('wait-budget-exhausted is raised at once by every verb: one request, no pause', async () => {
+  let calls = 0;
+  const client = createClient({
+    baseUrl: 'http://x',
+    apiKey: 'mtst_api_secret',
+    fetchImpl: async () => {
+      calls++;
+      return refused('600', 'wait-budget-exhausted');
+    },
+  });
+  await assert.rejects(client.listInboxes(), (err: unknown) => {
+    assert.ok(err instanceof MailstestApiError);
+    assert.equal(err.status, 429);
+    return true;
+  });
+  assert.equal(calls, 1);
+});
+
+test("the teardown clear retries a 429 inside its own timeout: the pause ends with the caller's signal", async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    let calls = 0;
+    const client = createClient({
+      baseUrl: 'http://x',
+      apiKey: 'mtst_api_secret',
+      fetchImpl: async () => {
+        calls++;
+        return refused('10');
+      },
+    });
+    const ac = new AbortController();
+    const clear = client
+      .inbox('in_1')
+      .recipient('a@example.com')
+      .clear({ signal: ac.signal });
+    const assertion = assert.rejects(clear, (err: unknown) => {
+      assert.ok(err instanceof MailstestApiError);
+      assert.equal(err.status, 0, "the caller's own end, never a 429");
+      return true;
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls, 1);
+    ac.abort();
+    await assertion;
+    assert.equal(calls, 1, 'no second request after the signal');
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('the clear that meets one 429 inside its timeout is sent again and clears', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const answers = [refused('1'), Response.json({ cleared: true, count: 2 })];
+    let calls = 0;
+    const client = createClient({
+      baseUrl: 'http://x',
+      apiKey: 'mtst_api_secret',
+      fetchImpl: async () => answers[calls++] as Response,
+    });
+    const p = client
+      .inbox('in_1')
+      .recipient('a@example.com')
+      .clear({ signal: new AbortController().signal });
+    assert.deepEqual(await settleAfter(p, 1_000), { cleared: true, count: 2 });
+    assert.equal(calls, 2);
+  } finally {
+    mock.timers.reset();
+  }
+});

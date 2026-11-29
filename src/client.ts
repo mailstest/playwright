@@ -39,7 +39,7 @@ export type ApiKeyReveal = z.infer<typeof schemas.apiKeyRevealResponse>;
 export type ApiKeyIssuance = Extract<ApiKeyReveal, { replayed: false }>;
 
 // Bumped together with package.json's version; a unit test holds the two equal.
-const SDK_VERSION = '0.1.1';
+const SDK_VERSION = '0.1.2';
 // Names the client family and version in every request; it carries no secret.
 const USER_AGENT = `mailstest-playwright/${SDK_VERSION} node/${process.versions.node.split('.')[0]}`;
 
@@ -68,14 +68,47 @@ export class MailstestApiError extends Error {
   readonly body: string;
   /** The request's URL, already redacted of this client's own key — kept so a caller holding a second secret can rebuild a fully redacted copy. */
   readonly url: string;
-  constructor(status: number, body: string, url: string) {
+  /** The answer's `Retry-After` in milliseconds, when it is a whole number of seconds; an HTTP-date or anything else is undefined. */
+  readonly retryAfterMs: number | undefined;
+  constructor(
+    status: number,
+    body: string,
+    url: string,
+    retryAfterMs?: number,
+  ) {
     super(`mailstest API request failed with ${status} for ${url}`);
     this.name = 'MailstestApiError';
     this.status = status;
     this.body = body;
     this.url = url;
+    this.retryAfterMs = retryAfterMs;
   }
 }
+
+function retryAfterMsOf(res: Response): number | undefined {
+  const v = res.headers?.get?.('retry-after')?.trim();
+  return v !== undefined && /^\d{1,6}$/.test(v) ? Number(v) * 1000 : undefined;
+}
+
+/**
+ * A refusal that only asks for time: 429 `rate-limited` (the key's or the
+ * workspace's request rate) or `too-many-waits` (the inbox holds its parked
+ * waits). Every verb reads or repeats safely, so the same call sent again
+ * after `Retry-After` is the answer. `wait-budget-exhausted` is not one: the
+ * inbox's hour of waiting is spent, and a retry would hide it.
+ */
+export function isPacedRefusal(err: unknown): err is MailstestApiError {
+  if (!(err instanceof MailstestApiError) || err.status !== 429) return false;
+  try {
+    const slug = (JSON.parse(err.body) as { error?: unknown }).error;
+    return slug === 'rate-limited' || slug === 'too-many-waits';
+  } catch {
+    return false;
+  }
+}
+
+/** The longest an ordinary verb waits out one 429 before its one retry. */
+const MAX_REFUSAL_PAUSE_MS = 60_000;
 
 /**
  * Raised when a read scoped to one address meets a message that was not
@@ -347,20 +380,20 @@ export function createClient(options: MailstestClientOptions): MailstestClient {
   // signal with no timer of its own (a backlog page, cancelled by the
   // matcher's own deadline) — never both, so one positional slot serves
   // json and abortAfterMs, told apart by type, with the signal always last.
-  function request(
+  function attempt(
     segments: string[],
     method?: string,
     query?: Record<string, string>,
     json?: object,
     signal?: AbortSignal,
   ): Promise<Response>;
-  function request(
+  function attempt(
     segments: string[],
     method: string,
     query: Record<string, string> | undefined,
     abortAfterMs: number,
   ): Promise<unknown>;
-  async function request(
+  async function attempt(
     segments: string[],
     method = 'GET',
     query?: Record<string, string>,
@@ -399,7 +432,12 @@ export function createClient(options: MailstestClientOptions): MailstestClient {
         // the same abort as a stalled header response.
         const text = await res.text();
         if (!res.ok) {
-          throw new MailstestApiError(res.status, scrub(text), scrub(url));
+          throw new MailstestApiError(
+            res.status,
+            scrub(text),
+            scrub(url),
+            retryAfterMsOf(res),
+          );
         }
         try {
           return JSON.parse(text);
@@ -418,6 +456,7 @@ export function createClient(options: MailstestClientOptions): MailstestClient {
           res.status,
           scrub(await res.text()),
           scrub(url),
+          retryAfterMsOf(res),
         );
       }
       return res;
@@ -442,6 +481,55 @@ export function createClient(options: MailstestClientOptions): MailstestClient {
       clearTimeout(timer);
     }
   }
+
+  // An ordinary verb that meets a paced 429 sends the same call once more
+  // after `Retry-After` (at most MAX_REFUSAL_PAUSE_MS), inside its caller's
+  // signal. A wait (`abortAfterMs`) is left to `chainWait`, which paces its
+  // legs inside its own deadline.
+  const request = (async (...a: Parameters<typeof attempt>) => {
+    const args = a as unknown as [
+      string[],
+      string?,
+      Record<string, string>?,
+      (object | number)?,
+      AbortSignal?,
+    ];
+    try {
+      return await (attempt as (...x: typeof args) => Promise<unknown>)(
+        ...args,
+      );
+    } catch (err) {
+      if (typeof args[3] === 'number' || !isPacedRefusal(err)) throw err;
+      const signal = args[4];
+      await new Promise<void>((resolve, reject) => {
+        const fail = () =>
+          reject(
+            new MailstestApiError(
+              0,
+              scrub(String(signal?.reason)),
+              scrub(buildV1Url(baseUrl, args[0], args[2])),
+            ),
+          );
+        if (signal?.aborted) return fail();
+        const timer = setTimeout(
+          () => {
+            signal?.removeEventListener('abort', fail);
+            resolve();
+          },
+          Math.min(err.retryAfterMs ?? 1_000, MAX_REFUSAL_PAUSE_MS),
+        );
+        signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            fail();
+          },
+          { once: true },
+        );
+      });
+      return (attempt as (...x: typeof args) => Promise<unknown>)(...args);
+    }
+  }) as typeof attempt;
 
   // Guards every ordinary body read (json/arrayBuffer) the same way request()
   // already guards the wait path's text() read: a fetchImpl whose response

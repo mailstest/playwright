@@ -5,7 +5,7 @@ import {
   MailstestScopeError,
   type WaitResult,
 } from './client.js';
-import { chainWait } from './wait.js';
+import { chainWait, MAX_WAIT_TIMEOUT_MS } from './wait.js';
 
 const summary = {
   id: 'm1',
@@ -254,4 +254,93 @@ test('a pause that overruns the deadline raises the cut, never a timeout', async
     (raised) => raised === first,
   );
   assert.equal(h.calls.length, 1);
+});
+
+test('a timeout of 900001 ms throws RangeError before any request', async () => {
+  let calls = 0;
+  await assert.rejects(
+    chainWait(
+      async () => {
+        calls += 1;
+        return { timedOut: true, message: null };
+      },
+      { timeoutMs: MAX_WAIT_TIMEOUT_MS + 1 },
+    ),
+    (e: unknown) =>
+      e instanceof RangeError &&
+      e.message ===
+        'waitForEmail: a timeout of 900001 ms is over the 15-minute cap (900000 ms)',
+  );
+  assert.equal(calls, 0);
+});
+
+test('a timeout of exactly 900000 ms is accepted', async () => {
+  const result = await chainWait(
+    async () => ({ timedOut: false, message: summary }),
+    { timeoutMs: MAX_WAIT_TIMEOUT_MS },
+  );
+  assert.equal(result.timedOut, false);
+});
+
+test('a 429 wait-budget-exhausted is raised after one request', async () => {
+  let calls = 0;
+  await assert.rejects(
+    chainWait(
+      async () => {
+        calls += 1;
+        throw new MailstestApiError(
+          429,
+          '{"error":"wait-budget-exhausted"}',
+          'http://x/v1',
+        );
+      },
+      { timeoutMs: 30_000, sleep: async () => {} },
+    ),
+    (e: unknown) => e instanceof MailstestApiError && e.status === 429,
+  );
+  assert.equal(calls, 1);
+});
+
+const refusal = (slug: string, retryAfterMs?: number) =>
+  new MailstestApiError(
+    429,
+    `{"error":"${slug}"}`,
+    'http://x/v1/inboxes/in_1/wait',
+    retryAfterMs,
+  );
+
+test('a 429 rate-limited pauses its whole Retry-After up to 60 s, then answers', async () => {
+  const { h, request, opts } = script([
+    refusal('rate-limited', 60_000),
+    refusal('rate-limited', 90_000),
+    delivered,
+  ]);
+  assert.deepEqual(
+    await chainWait(request, { ...opts, timeoutMs: 180_000, since: 'm0' }),
+    delivered,
+  );
+  assert.deepEqual(h.sleeps, [60_000, 60_000], 'capped at 60 s');
+  assert.equal(h.calls[1]?.since, 'm0', 'the same cursor');
+});
+
+test('a 429 too-many-waits pauses its Retry-After of 1 s, and a 429 with none pauses 1 s', async () => {
+  const { h, request, opts } = script([
+    refusal('too-many-waits', 1_000),
+    refusal('rate-limited'),
+    delivered,
+  ]);
+  assert.deepEqual(
+    await chainWait(request, { ...opts, timeoutMs: 60_000 }),
+    delivered,
+  );
+  assert.deepEqual(h.sleeps, [1_000, 1_000], 'never doubled');
+});
+
+test('a 429 that asks for more than the room left is raised with its status', async () => {
+  const { h, request, opts } = script([refusal('rate-limited', 6_000)]);
+  await assert.rejects(
+    chainWait(request, { ...opts, timeoutMs: 5_000 }),
+    (e: unknown) => e instanceof MailstestApiError && e.status === 429,
+  );
+  assert.deepEqual(h.sleeps, []);
 });

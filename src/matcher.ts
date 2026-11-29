@@ -3,6 +3,7 @@ import { MailstestApiError, MailstestScopeError } from './client.js';
 import type { ReceiveEmailCriteria } from './criteria.js';
 import { bodyMatches, summaryMatches } from './criteria.js';
 import { isFixtureHandle } from './scope.js';
+import { assertWaitTimeout } from './wait.js';
 
 export type { ReceiveEmailCriteria };
 
@@ -67,6 +68,7 @@ export async function receiveEmail(
     now?: () => number;
   },
 ): Promise<ReceiveEmailOutcome> {
+  assertWaitTimeout(opts.timeout, 'toReceiveEmail');
   // The fixture's inbox is shared with every other test: without `to` the
   // assertion could match, or fail on, another test's mail, so it fails at
   // once, before any request.
