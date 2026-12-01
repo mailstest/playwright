@@ -64,6 +64,9 @@ export const setPinnedResponse = z.object({
   pinned: z.boolean(),
 });
 
+/** Present, and `true`, only when no decode read the message: capture kept its raw bytes alone, so its sender and subject are unknown, not absent. */
+const rawOnly = z.literal(true).optional();
+
 /** One captured message as a list row; `deliveredTo` holds the envelope recipients, a Bcc'd address included. */
 export const messageSummary = z.object({
   id: z.string(),
@@ -72,6 +75,7 @@ export const messageSummary = z.object({
   subject: z.string().nullable(),
   sizeBytes: z.number().int(),
   parseFailed: z.boolean(),
+  rawOnly,
   createdAt: z.string(),
   expiresAt: z.string(),
   pinned: z.boolean(),
@@ -115,6 +119,9 @@ export const messageDetailResponse = z.object({
   messageId: z.string().nullable(),
   sizeBytes: z.number().int(),
   parseFailed: z.boolean(),
+  rawOnly,
+  /** Present, and `true`, only when the message was not decoded: its headers, attachments, text, HTML, date and Message-ID are not listed, so the empty values say nothing about it. */
+  undecoded: z.literal(true).optional(),
   expiresAt: z.string(),
   pinned: z.boolean(),
   text: z.string().nullable(),

@@ -1,4 +1,5 @@
 import type { MessageDetail, MessageSummary } from './client.js';
+import { assertDecoded } from './extract.js';
 
 // Structural criteria only — exact value, regex, containment. Never fuzzy or
 // model-assisted.
@@ -47,6 +48,7 @@ export function bodyMatches(
   criteria: ReceiveEmailCriteria,
 ): boolean {
   if (criteria.bodyContains === undefined) return true;
+  assertDecoded(detail);
   const { bodyContains } = criteria;
   return (
     (detail.text ?? '').includes(bodyContains) ||

@@ -22,6 +22,7 @@ export const expect = baseExpect.extend({
   ) {
     const outcome = await receiveEmail(inbox, criteria, {
       timeout: options?.timeout ?? 30_000,
+      isNot: this.isNot,
     });
     return outcome.pass
       ? {

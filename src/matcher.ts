@@ -2,6 +2,7 @@ import type { InboxHandle, MessageSummary } from './client.js';
 import { MailstestApiError, MailstestScopeError } from './client.js';
 import type { ReceiveEmailCriteria } from './criteria.js';
 import { bodyMatches, summaryMatches } from './criteria.js';
+import { notDecoded } from './extract.js';
 import { isFixtureHandle } from './scope.js';
 import { assertWaitTimeout } from './wait.js';
 
@@ -14,6 +15,7 @@ export type ReceiveEmailOutcome =
 type Verdict =
   | { kind: 'match' }
   | { kind: 'reject' }
+  | { kind: 'undecoded' }
   | { kind: 'gone' }
   | { kind: 'expired' };
 
@@ -23,7 +25,8 @@ type Verdict =
  * page fetch is already bounded, so a stalled candidate read cannot hang the
  * assertion past its timeout; an abort caught here reports 'expired' rather
  * than propagating. A 404 on any read is a vanished candidate (cleared or
- * ring-evicted mid-scan).
+ * ring-evicted mid-scan). A body criterion meeting a detail answered
+ * `undecoded: true` is 'undecoded': its text and HTML were never listed.
  */
 async function evaluate(
   inbox: InboxHandle,
@@ -32,11 +35,13 @@ async function evaluate(
   signal?: AbortSignal,
 ): Promise<Verdict> {
   try {
-    const structural =
-      summaryMatches(summary, criteria) &&
-      (criteria.bodyContains === undefined ||
-        bodyMatches(await inbox.getMessage(summary.id, { signal }), criteria));
-    return structural ? { kind: 'match' } : { kind: 'reject' };
+    if (!summaryMatches(summary, criteria)) return { kind: 'reject' };
+    if (criteria.bodyContains === undefined) return { kind: 'match' };
+    const detail = await inbox.getMessage(summary.id, { signal });
+    if (detail.undecoded) return { kind: 'undecoded' };
+    return bodyMatches(detail, criteria)
+      ? { kind: 'match' }
+      : { kind: 'reject' };
   } catch (err) {
     if (err instanceof MailstestApiError && err.status === 404) {
       return { kind: 'gone' };
@@ -66,6 +71,13 @@ export async function receiveEmail(
      * (`node:test`'s timer mock fakes `Date`, never `performance`).
      */
     now?: () => number;
+    /**
+     * The assertion is negated (`.not`): a candidate whose body cannot be read
+     * fails it at once, since its absence cannot be proven. Otherwise such a
+     * candidate is skipped, and the wait fails with it by name if nothing
+     * else matched.
+     */
+    isNot?: boolean;
   },
 ): Promise<ReceiveEmailOutcome> {
   assertWaitTimeout(opts.timeout, 'toReceiveEmail');
@@ -84,10 +96,16 @@ export async function receiveEmail(
   const now = opts.now ?? (() => performance.now());
   const deadline = now() + opts.timeout;
   const observed = new Map<string, MessageSummary>();
-  const fail = (): ReceiveEmailOutcome => ({
-    pass: false,
-    observed: [...observed.values()],
-  });
+  // The first candidate a body criterion could not read.
+  let undecoded: string | undefined;
+  const fail = (): ReceiveEmailOutcome => {
+    if (undecoded !== undefined) throw notDecoded(undecoded);
+    return { pass: false, observed: [...observed.values()] };
+  };
+  const skip = (candidate: MessageSummary): void => {
+    if (opts.isNot) throw notDecoded(candidate.id);
+    undecoded ??= candidate.id;
+  };
 
   // Scans one or more already-known candidates in the given order; returns
   // the first match, or 'expired' when the deadline passes mid-scan
@@ -112,6 +130,7 @@ export async function receiveEmail(
           return now() > deadline ? 'expired' : candidate;
         }
         if (v.kind === 'reject') observed.set(candidate.id, candidate);
+        else if (v.kind === 'undecoded') skip(candidate);
         else if (v.kind === 'gone') observed.delete(candidate.id); // vanished: not a message any more
       }
       return undefined;
@@ -182,6 +201,7 @@ export async function receiveEmail(
             return { match: candidate, expired: false, newestId, sawWatchId };
           }
           if (v.kind === 'reject') observed.set(candidate.id, candidate);
+          else if (v.kind === 'undecoded') skip(candidate);
           else if (v.kind === 'gone') observed.delete(candidate.id); // vanished: not a message any more
         }
         if (page.nextCursor === null) {

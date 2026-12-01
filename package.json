@@ -1,6 +1,6 @@
 {
   "name": "@mailstest/playwright",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Catch the email your app sends in a Playwright test and assert on it: an address per test, a blocking wait, one matcher",
   "license": "MIT",
   "repository": {

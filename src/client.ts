@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import {
+  assertDecoded,
   extractCodes,
   extractLinks,
   type MessageCode,
@@ -39,7 +40,7 @@ export type ApiKeyReveal = z.infer<typeof schemas.apiKeyRevealResponse>;
 export type ApiKeyIssuance = Extract<ApiKeyReveal, { replayed: false }>;
 
 // Bumped together with package.json's version; a unit test holds the two equal.
-const SDK_VERSION = '0.1.2';
+const SDK_VERSION = '0.2.0';
 // Names the client family and version in every request; it carries no secret.
 const USER_AGENT = `mailstest-playwright/${SDK_VERSION} node/${process.versions.node.split('.')[0]}`;
 
@@ -694,16 +695,18 @@ export function createClient(options: MailstestClientOptions): MailstestClient {
         messageId: string,
         options: { signal?: AbortSignal } = {},
       ) {
-        return { links: extractLinks(await getMessage(messageId, options)) };
+        const detail = await getMessage(messageId, options);
+        assertDecoded(detail);
+        return { links: extractLinks(detail) };
       },
       async getCodes(
         messageId: string,
         pattern: string | RegExp,
         options: { signal?: AbortSignal } = {},
       ) {
-        return {
-          codes: extractCodes(await getMessage(messageId, options), pattern),
-        };
+        const detail = await getMessage(messageId, options);
+        assertDecoded(detail);
+        return { codes: extractCodes(detail, pattern) };
       },
       async getRaw(messageId: string) {
         return requestRaw([...messagesSegments, messageId, 'raw']);

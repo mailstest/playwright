@@ -22,6 +22,20 @@ export interface MessageParts {
   html?: string | null;
 }
 
+/**
+ * Refuses a message read with `undecoded: true`: its text and HTML were never
+ * listed, so links, codes or a body match read from them would describe
+ * nothing. Its raw bytes (`getRaw`) show it exactly as it arrived.
+ */
+export function assertDecoded(message: { id: string; undecoded?: true }): void {
+  if (message.undecoded) throw notDecoded(message.id);
+}
+
+/** The refusal of a message that was not decoded, by id. */
+export function notDecoded(id: string): Error {
+  return new Error(`email not decoded, use raw (message ${id})`);
+}
+
 /** A bare URL in a text part, up to whitespace, `<`, `>` or a quote. */
 const TEXT_URL = /https?:\/\/[^\s<>"']+/gi;
 

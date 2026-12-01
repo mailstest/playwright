@@ -552,6 +552,113 @@ test('a candidate evicted from the ring mid-scan (404 on the detail fetch) is sk
   assert.equal(outcome.pass && outcome.message.id, 'm1');
 });
 
+/** A backlog of the given summaries whose details read `undecoded: true` for the ids listed, with no part otherwise unless `text` names one. */
+function undecodedInbox(
+  backlog: MessageSummary[],
+  undecodedIds: string[],
+  text: Record<string, string> = {},
+): { inbox: InboxHandle; read: string[] } {
+  const read: string[] = [];
+  const inbox: InboxHandle = {
+    ...fakeInbox({
+      async listMessages() {
+        return backlog;
+      },
+      async waitForEmail() {
+        return { timedOut: true, message: null };
+      },
+    }),
+    async getMessage(messageId: string) {
+      read.push(messageId);
+      const parts = {
+        ...detail(messageId),
+        text: text[messageId] ?? null,
+        html: null,
+      };
+      return undecodedIds.includes(messageId)
+        ? { ...parts, undecoded: true as const }
+        : parts;
+    },
+  };
+  return { inbox, read };
+}
+
+test('a body criterion that times out having met a candidate that was not decoded throws for it by name, while a decoded one with no part is a plain non-match', async () => {
+  const { inbox, read } = undecodedInbox(
+    [summary('m2', 'match'), summary('m1', 'match')], // m2 newest: decoded, no part
+    ['m1'],
+  );
+
+  await assert.rejects(
+    receiveEmail(
+      inbox,
+      { subject: 'match', bodyContains: 'anything' },
+      { timeout: 5_000 },
+    ),
+    { name: 'Error', message: 'email not decoded, use raw (message m1)' },
+  );
+  assert.deepEqual(read, ['m2', 'm1']);
+});
+
+test('a body criterion skips a candidate that was not decoded and passes on a decoded match met after it', async () => {
+  const { inbox, read } = undecodedInbox(
+    [summary('m2', 'match'), summary('m1', 'match')], // m2 newest: not decoded
+    ['m2'],
+    { m1: 'the match text is here' },
+  );
+
+  const outcome = await receiveEmail(
+    inbox,
+    { subject: 'match', bodyContains: 'match text' },
+    { timeout: 5_000 },
+  );
+
+  assert.equal(outcome.pass && outcome.message.id, 'm1');
+  assert.deepEqual(read, ['m2', 'm1']);
+});
+
+test('negated, a body criterion throws at the first candidate that was not decoded, reading no further', async () => {
+  const { inbox, read } = undecodedInbox(
+    [summary('m2', 'match'), summary('m1', 'match')], // m2 newest: not decoded
+    ['m2'],
+    { m1: 'the match text is here' },
+  );
+
+  await assert.rejects(
+    receiveEmail(
+      inbox,
+      { subject: 'match', bodyContains: 'absent text' },
+      { timeout: 5_000, isNot: true },
+    ),
+    { name: 'Error', message: 'email not decoded, use raw (message m2)' },
+  );
+  assert.deepEqual(read, ['m2']);
+});
+
+test('subject and sender criteria read the summary alone: a message whose detail is undecoded matches them, its detail never read', async () => {
+  let reads = 0;
+  const inbox: InboxHandle = {
+    ...fakeInbox({
+      async listMessages() {
+        return [summary('m1', 'match')];
+      },
+    }),
+    async getMessage(messageId: string) {
+      reads++;
+      return { ...detail(messageId), undecoded: true as const };
+    },
+  };
+
+  const outcome = await receiveEmail(
+    inbox,
+    { subject: 'match', from: 'a@b.c' },
+    { timeout: 5_000 },
+  );
+
+  assert.equal(outcome.pass && outcome.message.id, 'm1');
+  assert.equal(reads, 0);
+});
+
 test('a match on the first page of the backlog stops the walk without fetching a second page', async () => {
   const msg = summary('m1', 'match');
   let pageCalls = 0;

@@ -995,6 +995,46 @@ test('getLinks and getCodes read the one detail route and compute locally', asyn
   ]);
 });
 
+test('getLinks and getCodes throw on a message that was not decoded, and answer empty lists for a decoded one with no text or HTML part', async () => {
+  const partless = {
+    id: 'm_1',
+    senderName: null,
+    senderAddress: null,
+    subject: null,
+    recipients: { to: ['t@example.com'], cc: [] },
+    deliveredTo: ['t@example.com'],
+    date: null,
+    messageId: null,
+    sizeBytes: 10,
+    parseFailed: false,
+    expiresAt: '2030-01-01T00:00:00.000Z',
+    pinned: false,
+    text: null,
+    html: null,
+    headers: [],
+    attachments: [],
+  };
+  let detail: Record<string, unknown> = { ...partless, undecoded: true };
+  const client = createClient({
+    baseUrl: 'http://x',
+    apiKey: 'mtst_api_secret',
+    fetchImpl: async () => Response.json(detail),
+  });
+  const inbox = client.inbox('in_1');
+  const notDecoded = {
+    name: 'Error',
+    message: 'email not decoded, use raw (message m_1)',
+  };
+  await assert.rejects(inbox.getLinks('m_1'), notDecoded);
+  await assert.rejects(inbox.getCodes('m_1', /\d+/), notDecoded);
+  detail = { ...partless, undecoded: true, rawOnly: true };
+  await assert.rejects(inbox.getLinks('m_1'), notDecoded);
+  await assert.rejects(inbox.getCodes('m_1', /\d+/), notDecoded);
+  detail = partless;
+  assert.deepEqual(await inbox.getLinks('m_1'), { links: [] });
+  assert.deepEqual(await inbox.getCodes('m_1', /\d+/), { codes: [] });
+});
+
 // --- User-Agent ---
 
 test('every verb names the SDK in exactly one User-Agent: the package version and the Node major', async () => {
