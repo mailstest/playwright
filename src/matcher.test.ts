@@ -14,6 +14,20 @@ const unusedRecipient = (): never => {
   throw new Error('unused — no criterion names `to`');
 };
 
+/** The message of the error a check the timeout ended first throws. */
+const cut = (why: string, timeout = 5_000) =>
+  `mailstest: toReceiveEmail did not finish its check within the ${timeout} ms timeout: ${why}`;
+/**
+ * How a check ended: its error's message, else 'passed' or 'no match'. Compared with
+ * assert.equal, so a wrong ending fails on the test's own line (assert.rejects would
+ * report the thrown error's line instead).
+ */
+const ending = (check: Promise<{ pass: boolean }>) =>
+  check.then(
+    (o) => (o.pass ? 'passed' : 'no match'),
+    (err: Error) => err.message,
+  );
+
 function summary(id: string, subject: string): MessageSummary {
   return {
     id,
@@ -241,7 +255,7 @@ test('a non-empty inbox waits from its tip, skips a non-matching arrival, and ca
   );
 });
 
-test('the deadline spans the initial scan — a scan that runs past it stops without ever waiting', async () => {
+test('the deadline spans the initial scan — a scan that runs past it stops without ever waiting, and throws did not finish under both forms', async () => {
   // The matcher's clock is injected, not mocked: `node:test`'s timer mock
   // fakes `Date` and the matcher keeps its deadline on `performance.now()`
   // (monotonic, so a host's wall-clock step cannot cut a caller's wait
@@ -302,19 +316,25 @@ test('the deadline spans the initial scan — a scan that runs past it stops wit
       redactSecrets: (text) => text,
     };
 
-    const outcome = await receiveEmail(
-      inbox,
-      { subject: 'match', bodyContains: 'never present' },
-      { timeout: 5_000, now },
-    );
-
-    assert.equal(outcome.pass, false);
-    assert.equal(waitCalls, 0);
-    assert.equal(getMessageCalls, 1);
+    for (const isNot of [false, true]) {
+      clock = 0;
+      getMessageCalls = 0;
+      const initialWalk = receiveEmail(
+        inbox,
+        { subject: 'match', bodyContains: 'never present' },
+        { timeout: 5_000, now, isNot },
+      );
+      assert.equal(
+        await ending(initialWalk),
+        cut('the walk stopped with messages unchecked'),
+      );
+      assert.equal(waitCalls, 0);
+      assert.equal(getMessageCalls, 1);
+    }
   }
 });
 
-test('a getMessage that never settles is aborted once the matcher deadline lapses, failing the assertion within it', async () => {
+test('a getMessage that never settles is aborted once the matcher deadline lapses, throwing did not finish within it under both forms', async () => {
   const msg = summary('m1', 'match');
   const inbox: InboxHandle = {
     id: 'in_1',
@@ -364,16 +384,20 @@ test('a getMessage that never settles is aborted once the matcher deadline lapse
     redactSecrets: (text) => text,
   };
 
-  const outcome = await receiveEmail(
-    inbox,
-    { subject: 'match', bodyContains: 'anything' },
-    { timeout: 20 },
-  );
-
-  assert.equal(outcome.pass, false);
+  for (const isNot of [false, true]) {
+    const hungBody = receiveEmail(
+      inbox,
+      { subject: 'match', bodyContains: 'anything' },
+      { timeout: 20, isNot },
+    );
+    assert.equal(
+      await ending(hungBody),
+      cut('the body read of message m1 got no answer', 20),
+    );
+  }
 });
 
-test('a match whose detail read only resolves after the deadline does not count', async () => {
+test('a match whose detail read only resolves after the deadline does not count: did not finish under both forms', async () => {
   let clock = 0;
   const now = () => clock;
   {
@@ -422,18 +446,24 @@ test('a match whose detail read only resolves after the deadline does not count'
       redactSecrets: (text) => text,
     };
 
-    const outcome = await receiveEmail(
-      inbox,
-      { subject: 'match', bodyContains: 'match body' },
-      { timeout: 5_000, now },
-    );
-
-    assert.equal(outcome.pass, false);
-    assert.equal(getMessageCalls, 1);
+    for (const isNot of [false, true]) {
+      clock = 0;
+      getMessageCalls = 0;
+      const lateMatch = receiveEmail(
+        inbox,
+        { subject: 'match', bodyContains: 'match body' },
+        { timeout: 5_000, now, isNot },
+      );
+      assert.equal(
+        await ending(lateMatch),
+        cut('message m1 matched only after it'),
+      );
+      assert.equal(getMessageCalls, 1);
+    }
   }
 });
 
-test('the reconcile loop (empty-inbox race backlog scan) honors the deadline mid-backlog, without a further wait call', async () => {
+test('the reconcile loop (empty-inbox race backlog scan) honors the deadline mid-backlog, without a further wait call, throwing did not finish under both forms', async () => {
   let clock = 0;
   const now = () => clock;
   {
@@ -486,15 +516,23 @@ test('the reconcile loop (empty-inbox race backlog scan) honors the deadline mid
       redactSecrets: (text) => text,
     };
 
-    const outcome = await receiveEmail(
-      inbox,
-      { subject: 'match', bodyContains: 'never present' },
-      { timeout: 5_000, now },
-    );
-
-    assert.equal(outcome.pass, false);
-    assert.equal(getMessageCalls, 1);
-    assert.equal(waitCalls, 1);
+    for (const isNot of [false, true]) {
+      clock = 0;
+      listCalls = 0;
+      waitCalls = 0;
+      getMessageCalls = 0;
+      const reconcileWalk = receiveEmail(
+        inbox,
+        { subject: 'match', bodyContains: 'never present' },
+        { timeout: 5_000, now, isNot },
+      );
+      assert.equal(
+        await ending(reconcileWalk),
+        cut('the walk stopped with messages unchecked'),
+      );
+      assert.equal(getMessageCalls, 1);
+      assert.equal(waitCalls, 1);
+    }
   }
 });
 
@@ -598,6 +636,29 @@ test('a body criterion that times out having met a candidate that was not decode
     { name: 'Error', message: 'email not decoded, use raw (message m1)' },
   );
   assert.deepEqual(read, ['m2', 'm1']);
+});
+
+test('a check the deadline cuts after meeting a candidate that was not decoded throws did not finish, not email not decoded: a decoded match could have followed', async () => {
+  let clock = 0;
+  const { inbox } = undecodedInbox(
+    [summary('m2', 'match'), summary('m1', 'match')], // m2 newest: not decoded
+    ['m2'],
+  );
+  const read = inbox.getMessage;
+  inbox.getMessage = async (id, options) => {
+    clock = 10_000; // the read of m2 outlasts the deadline: m1 is never checked
+    return read(id, options);
+  };
+  const cutAfterUndecoded = receiveEmail(
+    inbox,
+    { subject: 'match', bodyContains: 'anything' },
+    { timeout: 5_000, now: () => clock },
+  );
+  assert.equal(
+    await ending(cutAfterUndecoded),
+    cut('the walk stopped with messages unchecked'),
+    'did not finish outranks email not decoded',
+  );
 });
 
 test('a body criterion skips a candidate that was not decoded and passes on a decoded match met after it', async () => {
@@ -712,7 +773,7 @@ test('a match on the first page of the backlog stops the walk without fetching a
   assert.equal(pageCalls, 1);
 });
 
-test('a deadline expiring mid-page-2 stops the backlog walk before a third page is ever requested', async () => {
+test('a deadline expiring mid-page-2 stops the backlog walk before a third page is ever requested, throwing did not finish under both forms', async () => {
   let clock = 0;
   const now = () => clock;
   {
@@ -772,15 +833,139 @@ test('a deadline expiring mid-page-2 stops the backlog walk before a third page 
       redactSecrets: (text) => text,
     };
 
-    const outcome = await receiveEmail(
+    for (const isNot of [false, true]) {
+      clock = 0;
+      pageCalls = 0;
+      const pagedWalk = receiveEmail(
+        inbox,
+        { subject: 'match' },
+        { timeout: 5_000, now, isNot },
+      );
+      assert.equal(
+        await ending(pagedWalk),
+        cut('the walk stopped with messages unchecked'),
+      );
+      assert.equal(pageCalls, 2, 'the third page must never be requested');
+      assert.equal(waitCalls, 0);
+    }
+  }
+});
+
+/**
+ * An inbox whose backlog is `backlog` and whose wait hands back `arrival`, the clock
+ * set to `waitEndsAt` as it does; a body read sets it to `readEndsAt` when given.
+ */
+function clockedInbox(opts: {
+  clock: { t: number };
+  backlog: MessageSummary[];
+  backlogEndsAt?: number;
+  arrival?: MessageSummary;
+  waitEndsAt?: number;
+  readEndsAt?: number;
+}): InboxHandle & { waits: number } {
+  const inbox = fakeInbox({
+    listMessages: async () => {
+      if (opts.backlogEndsAt !== undefined) opts.clock.t = opts.backlogEndsAt;
+      return opts.backlog;
+    },
+    waitForEmail: async () => {
+      inbox.waits += 1;
+      if (opts.arrival === undefined) throw new Error('no wait expected');
+      if (opts.waitEndsAt !== undefined) opts.clock.t = opts.waitEndsAt;
+      return { timedOut: false, message: opts.arrival };
+    },
+  }) as InboxHandle & { waits: number };
+  inbox.waits = 0;
+  inbox.getMessage = async (id: string) => {
+    if (opts.readEndsAt !== undefined) opts.clock.t = opts.readEndsAt;
+    return { ...detail(id), text: 'match body' };
+  };
+  return inbox;
+}
+
+test('a walk that ends exactly at the deadline still checks its last message, then throws no time was left to wait, never sending the wait, under both forms', async () => {
+  for (const isNot of [false, true]) {
+    const clock = { t: 0 };
+    const inbox = clockedInbox({
+      clock,
+      backlog: [summary('m1', 'nope')],
+      backlogEndsAt: 5_000,
+    });
+    const walkUsedAll = receiveEmail(
       inbox,
       { subject: 'match' },
-      { timeout: 5_000, now },
+      { timeout: 5_000, now: () => clock.t, isNot },
     );
+    assert.equal(
+      await ending(walkUsedAll),
+      cut('no time was left to wait for new mail'),
+    );
+    assert.equal(inbox.waits, 0);
+  }
+});
 
-    assert.equal(outcome.pass, false);
-    assert.equal(pageCalls, 2, 'the third page must never be requested');
-    assert.equal(waitCalls, 0);
+test('a non-matching arrival that lands exactly at the deadline is checked, then throws no time was left to wait, never waiting again, under both forms', async () => {
+  for (const isNot of [false, true]) {
+    const clock = { t: 0 };
+    const inbox = clockedInbox({
+      clock,
+      backlog: [summary('m1', 'nope')],
+      arrival: summary('m2', 'nope'),
+      waitEndsAt: 5_000,
+    });
+    const arrivalUsedAll = receiveEmail(
+      inbox,
+      { subject: 'match' },
+      { timeout: 5_000, now: () => clock.t, isNot },
+    );
+    assert.equal(
+      await ending(arrivalUsedAll),
+      cut('no time was left to wait for new mail'),
+    );
+    assert.equal(inbox.waits, 1);
+  }
+});
+
+test('an arrival the wait hands back past the deadline is never counted as checked: did not finish under both forms', async () => {
+  for (const isNot of [false, true]) {
+    const clock = { t: 0 };
+    const inbox = clockedInbox({
+      clock,
+      backlog: [summary('m1', 'nope')],
+      arrival: summary('m2', 'match'),
+      waitEndsAt: 5_001,
+    });
+    const lateArrival = receiveEmail(
+      inbox,
+      { subject: 'match' },
+      { timeout: 5_000, now: () => clock.t, isNot },
+    );
+    assert.equal(
+      await ending(lateArrival),
+      cut('the walk stopped with message m2 unchecked'),
+    );
+  }
+});
+
+test('an arrival whose body read resolves a match only past the deadline does not count: did not finish under both forms', async () => {
+  for (const isNot of [false, true]) {
+    const clock = { t: 0 };
+    const inbox = clockedInbox({
+      clock,
+      backlog: [summary('m1', 'nope')],
+      arrival: summary('m2', 'match'),
+      waitEndsAt: 4_000,
+      readEndsAt: 5_001,
+    });
+    const lateArrivalMatch = receiveEmail(
+      inbox,
+      { subject: 'match', bodyContains: 'match body' },
+      { timeout: 5_000, now: () => clock.t, isNot },
+    );
+    assert.equal(
+      await ending(lateArrivalMatch),
+      cut('message m2 matched only after it'),
+    );
   }
 });
 

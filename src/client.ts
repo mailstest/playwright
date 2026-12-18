@@ -17,7 +17,11 @@ export type MessageSummary = z.infer<typeof schemas.messageSummary>;
 export type MessageDetail = z.infer<typeof schemas.messageDetailResponse>;
 export type MessageLinks = { links: MessageLink[] };
 export type MessageCodes = { codes: MessageCode[] };
-export type WaitResult = z.infer<typeof schemas.waitForEmailResponse>;
+/** The wait's outcome as the SDK hands it out: the server's `evicted` count is held back until ms-158 gives it to testers. */
+export type WaitResult = Omit<
+  z.infer<typeof schemas.waitForEmailResponse>,
+  'evicted'
+>;
 /**
  * What a create answers: the new inbox's identity plus its SMTP credential —
  * or, for a create repeated under the same idempotency key, that identity
@@ -40,7 +44,7 @@ export type ApiKeyReveal = z.infer<typeof schemas.apiKeyRevealResponse>;
 export type ApiKeyIssuance = Extract<ApiKeyReveal, { replayed: false }>;
 
 // Bumped together with package.json's version; a unit test holds the two equal.
-const SDK_VERSION = '0.2.0';
+const SDK_VERSION = '0.2.1';
 // Names the client family and version in every request; it carries no secret.
 const USER_AGENT = `mailstest-playwright/${SDK_VERSION} node/${process.versions.node.split('.')[0]}`;
 
@@ -76,8 +80,13 @@ export class MailstestApiError extends Error {
     body: string,
     url: string,
     retryAfterMs?: number,
+    /** Only ever another MailstestApiError, already scrubbed: the paced 429 whose pause the caller's signal ended. */
+    cause?: MailstestApiError,
   ) {
-    super(`mailstest API request failed with ${status} for ${url}`);
+    super(
+      `mailstest API request failed with ${status} for ${url}`,
+      cause === undefined ? undefined : { cause },
+    );
     this.name = 'MailstestApiError';
     this.status = status;
     this.body = body;
@@ -509,6 +518,8 @@ export function createClient(options: MailstestClientOptions): MailstestClient {
               0,
               scrub(String(signal?.reason)),
               scrub(buildV1Url(baseUrl, args[0], args[2])),
+              undefined,
+              err,
             ),
           );
         if (signal?.aborted) return fail();

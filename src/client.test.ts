@@ -203,6 +203,34 @@ test('an explicitly empty wait cursor is forwarded, not silently dropped to curs
   );
 });
 
+test('a timeout the server counts with `evicted` reaches the tester without the field: it waits for ms-158', async () => {
+  const urls: string[] = [];
+  const client = createClient({
+    baseUrl: 'http://x',
+    apiKey: 'mtst_api_secret',
+    fetchImpl: async (input) => {
+      urls.push(String(input));
+      return new Response('{"timedOut":true,"message":null,"evicted":1}', {
+        status: 200,
+      });
+    },
+  });
+  const result = await client
+    .inbox('in_1')
+    .recipient('a@example.com')
+    .waitForEmail({ timeout: 50 });
+  // the server was asked for this address and answered its count
+  assert.ok(
+    urls.some((u) => u.includes('/wait?') && u.includes('to=a%40example.com')),
+    `a scoped wait was asked: ${urls.join(' ')}`,
+  );
+  // Before any `in` check: it would narrow `result` and hide this line's error.
+  // @ts-expect-error `evicted` stays out of the public WaitResult until ms-158
+  void result.evicted;
+  assert.deepEqual(result, { timedOut: true, message: null });
+  assert.ok(!('evicted' in result), 'evicted: held back from the SDK value');
+});
+
 test('the key never leaks via the URL when passed as a wait cursor', async () => {
   const key = 'mtst_api_secret';
   const client = createClient({
@@ -1252,7 +1280,7 @@ test('wait-budget-exhausted is raised at once by every verb: one request, no pau
   assert.equal(calls, 1);
 });
 
-test("the teardown clear retries a 429 inside its own timeout: the pause ends with the caller's signal", async () => {
+test("the teardown clear retries a 429 inside its own timeout: the pause ends with the caller's signal, the 429 its cause", async () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
     let calls = 0;
@@ -1272,6 +1300,8 @@ test("the teardown clear retries a 429 inside its own timeout: the pause ends wi
     const assertion = assert.rejects(clear, (err: unknown) => {
       assert.ok(err instanceof MailstestApiError);
       assert.equal(err.status, 0, "the caller's own end, never a 429");
+      assert.ok(err.cause instanceof MailstestApiError, 'the 429 is its cause');
+      assert.equal(err.cause.status, 429, 'the cause is the paced 429');
       return true;
     });
     await new Promise((r) => setImmediate(r));

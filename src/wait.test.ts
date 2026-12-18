@@ -27,7 +27,9 @@ test('a single request suffices under the 55s ceiling', async () => {
       calls.push(timeoutSeconds);
       return { timedOut: false, message: summary };
     },
-    { timeoutMs: 30_000 },
+    // A clock that stands still: on the real one, a millisecond passing
+    // before the request would ask for 29.999 s.
+    { timeoutMs: 30_000, now: () => 0 },
   );
   assert.deepEqual(calls, [30]);
   assert.equal(result.timedOut, false);

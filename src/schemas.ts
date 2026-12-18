@@ -135,6 +135,7 @@ export const waitForEmailResponse = z
   .object({
     timedOut: z.boolean(),
     message: messageSummary.nullable(),
+    evicted: z.number().int().min(0).max(1000).optional(),
   })
   .superRefine((value, ctx) => {
     if (value.timedOut === (value.message !== null)) {
@@ -142,6 +143,12 @@ export const waitForEmailResponse = z
         code: 'custom',
         message:
           'exactly one outcome: an arrived message (timedOut=false) or a timeout (timedOut=true, message=null)',
+      });
+    }
+    if (value.evicted !== undefined && value.message !== null) {
+      ctx.addIssue({
+        code: 'custom',
+        message: '`evicted` only on a timeout, never beside a message',
       });
     }
   });

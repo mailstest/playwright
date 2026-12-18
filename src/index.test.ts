@@ -1,6 +1,219 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createClient, expect } from './index.js';
+import type { ReceiveEmailCriteria } from './index.js';
+import { createClient, expect, MailstestApiError } from './index.js';
+
+const KEY = 'mtst_api_secret';
+const m1 = {
+  id: 'm_1',
+  senderName: null,
+  senderAddress: 'a@b.c',
+  subject: 'hi',
+  sizeBytes: 1,
+  parseFailed: false,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  expiresAt: '2026-01-08T00:00:00.000Z',
+  pinned: false,
+  deliveredTo: ['t@example.com'],
+};
+type Route = 'list' | 'detail' | 'wait';
+
+/** An inbox on a real client whose transport answers each route through `answer`. */
+function inboxAnswering(
+  answer: (route: Route, init: RequestInit) => Promise<Response>,
+) {
+  return createClient({
+    baseUrl: 'http://sut.test/',
+    apiKey: KEY,
+    fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      const route: Route = path.endsWith('/wait')
+        ? 'wait'
+        : path.endsWith('/messages')
+          ? 'list'
+          : 'detail';
+      return answer(route, init ?? {});
+    }) as typeof fetch,
+  }).inbox('in_1');
+}
+
+/** A request that never answers, rejecting as fetch does when its signal aborts. */
+const hang = (init: RequestInit) =>
+  new Promise<Response>((_resolve, reject) => {
+    const signal = init.signal as AbortSignal;
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener('abort', () => reject(signal.reason), {
+      once: true,
+    });
+  });
+const listOfM1 = () =>
+  Promise.resolve(Response.json({ messages: [m1], nextCursor: null }));
+const timedOut = () =>
+  Promise.resolve(Response.json({ timedOut: true, message: null }));
+// The refusal echoes the key, so a test sees it scrubbed out of every error.
+const refused = (status: number, error: string, retryAfter?: string) =>
+  Promise.resolve(
+    Response.json(
+      { error, echo: KEY },
+      {
+        status,
+        headers: retryAfter === undefined ? {} : { 'retry-after': retryAfter },
+      },
+    ),
+  );
+
+/** Neither the error nor any error in its cause chain carries the key. */
+function keyless(err: unknown): true {
+  for (let e = err; e instanceof Error; e = e.cause) {
+    const api = e as Partial<MailstestApiError>;
+    for (const text of [e.message, api.body, api.url])
+      assert.ok(!String(text).includes(KEY), `the key in ${String(text)}`);
+  }
+  return true;
+}
+
+/** `toReceiveEmail` and `not.toReceiveEmail` both reject, each error passing `check`. */
+async function bothForms(
+  inbox: ReturnType<typeof inboxAnswering>,
+  criteria: ReceiveEmailCriteria,
+  timeout: number,
+  check: (err: unknown) => true,
+) {
+  for (const form of [expect(inbox), expect(inbox).not])
+    await assert.rejects(form.toReceiveEmail(criteria, { timeout }), check);
+}
+
+const didNotFinish =
+  (why: string, timeout: number, cause?: { status: number }) =>
+  (err: unknown): true => {
+    assert.equal(
+      (err as Error).message,
+      `mailstest: toReceiveEmail did not finish its check within the ${timeout} ms timeout: ${why}`,
+    );
+    if (cause) {
+      const c = (err as Error).cause as MailstestApiError;
+      assert.equal(c.status, 0, 'the cut read: the caller’s own end');
+      assert.equal(
+        (c.cause as MailstestApiError).status,
+        cause.status,
+        'the refusal it ended',
+      );
+    }
+    return keyless(err);
+  };
+const apiError = (status: number) => (err: unknown) => {
+  assert.ok(err instanceof MailstestApiError, String(err));
+  assert.equal(err.status, status);
+  return keyless(err);
+};
+
+test('the outcome table, absent: a check that finished with no match passes not.toReceiveEmail', async () => {
+  const inbox = inboxAnswering((route) =>
+    route === 'wait'
+      ? timedOut()
+      : Promise.resolve(Response.json({ messages: [], nextCursor: null })),
+  );
+  await assert.doesNotReject(
+    expect(inbox).not.toReceiveEmail({ subject: 'hi' }, { timeout: 50 }),
+    'a finished check with no match passes the negated form',
+  );
+});
+
+test('the outcome table, 503: a list read or a body read answered 503 raises it under both forms', async () => {
+  // The wait answers its timeout: a 503 the matcher swallowed would end as a no-match.
+  await bothForms(
+    inboxAnswering((route) =>
+      route === 'wait' ? timedOut() : refused(503, 'unavailable'),
+    ),
+    { subject: 'hi' },
+    1_000,
+    apiError(503),
+  );
+  await bothForms(
+    inboxAnswering((route) =>
+      route === 'list'
+        ? listOfM1()
+        : route === 'wait'
+          ? timedOut()
+          : refused(503, 'unavailable'),
+    ),
+    { subject: 'hi', bodyContains: 'confirm' },
+    1_000,
+    apiError(503),
+  );
+});
+
+test('the outcome table, list hang: a list read with no answer at the deadline throws did not finish under both forms', async () => {
+  await bothForms(
+    inboxAnswering((_route, init) => hang(init)),
+    { subject: 'hi' },
+    100,
+    didNotFinish('a list read got no answer', 100),
+  );
+});
+
+test('the outcome table, body hang: a body read with no answer at the deadline throws did not finish, naming the message, under both forms', async () => {
+  await bothForms(
+    inboxAnswering((route, init) =>
+      route === 'list' ? listOfM1() : hang(init),
+    ),
+    { subject: 'hi', bodyContains: 'confirm' },
+    100,
+    didNotFinish('the body read of message m_1 got no answer', 100),
+  );
+});
+
+test('the outcome table, 429 with no room: a paced 429 on a list or body read whose pause the deadline ends throws did not finish naming the rate limit, under both forms', async () => {
+  await bothForms(
+    inboxAnswering(() => refused(429, 'rate-limited', '60')),
+    { subject: 'hi' },
+    100,
+    didNotFinish(
+      'a list read was refused 429 (rate limited) and the timeout left no room for its Retry-After',
+      100,
+      { status: 429 },
+    ),
+  );
+  await bothForms(
+    inboxAnswering((route) =>
+      route === 'list' ? listOfM1() : refused(429, 'too-many-waits', '60'),
+    ),
+    { subject: 'hi', bodyContains: 'confirm' },
+    100,
+    didNotFinish(
+      'the body read of message m_1 was refused 429 (rate limited) and the timeout left no room for its Retry-After',
+      100,
+      { status: 429 },
+    ),
+  );
+});
+
+test('a read refused 429 twice, or a wait cut or refused 429 with no room left, raises the typed error under both forms', async () => {
+  await bothForms(
+    inboxAnswering(() => refused(429, 'rate-limited', '0')),
+    { subject: 'hi' },
+    1_000,
+    apiError(429),
+  );
+  const emptyThen = (wait: () => Promise<Response>) =>
+    inboxAnswering((route) =>
+      route === 'wait'
+        ? wait()
+        : Promise.resolve(Response.json({ messages: [], nextCursor: null })),
+    );
+  await bothForms(
+    emptyThen(() => refused(503, 'unavailable')),
+    { subject: 'hi' },
+    500,
+    apiError(503),
+  );
+  await bothForms(
+    emptyThen(() => refused(429, 'rate-limited', '60')),
+    { subject: 'hi' },
+    500,
+    apiError(429),
+  );
+});
 
 test('a toReceiveEmail failure names to, lists only mail delivered to it and prints the dashboard link', async () => {
   const to = 'T-1+a@example.com';
