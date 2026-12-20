@@ -1,4 +1,4 @@
-import type { InboxHandle, MessageSummary } from './client.js';
+import type { InboxHandle, MessageSummary, WaitResult } from './client.js';
 import {
   isPacedRefusal,
   MailstestApiError,
@@ -14,7 +14,14 @@ export type { ReceiveEmailCriteria };
 
 export type ReceiveEmailOutcome =
   | { pass: true; message: MessageSummary }
-  | { pass: false; observed: MessageSummary[] };
+  | {
+      pass: false;
+      observed: MessageSummary[];
+      /** The last wait's timeout as the API answered it, `evicted` included when it counted one. */
+      wait: WaitResult;
+      /** The cursor that last wait ran from; undefined when it ran without one. */
+      since: string | undefined;
+    };
 
 type Verdict =
   | { kind: 'match' }
@@ -23,10 +30,37 @@ type Verdict =
   | { kind: 'gone' }
   | { kind: 'expired'; err: unknown };
 
-/** How a read the deadline cut ended: no answer, or a paced 429 whose pause the deadline ended. */
+/**
+ * How a finished check's last wait ended, in the API's own terms: its
+ * `evicted` count as answered, never one of ours. `to` is the criterion's
+ * address, `since` the cursor that wait ran from.
+ */
+export function describeWaitEnd(
+  wait: WaitResult,
+  to: string | undefined,
+  since: string | undefined,
+): string {
+  if (to === undefined) {
+    return 'the wait timed out; a wait without `to` does not count evictions — name `to` to learn them';
+  }
+  const after = since === undefined ? '' : ` after message ${since}`;
+  if (wait.evicted === undefined) {
+    return `the wait timed out; the count of evicted messages to ${to} is not known`;
+  }
+  if (wait.evicted === 0) {
+    return `the wait timed out with evicted: 0 — no eviction of mail delivered to ${to}${after} is recorded in the last 24 hours`;
+  }
+  const many =
+    wait.evicted >= 1000
+      ? '1000 or more messages'
+      : `${wait.evicted} ${wait.evicted === 1 ? 'message' : 'messages'}`;
+  return `the wait timed out with evicted: ${wait.evicted} — the inbox's limits evicted ${many} delivered to ${to}${after} in the last 24 hours`;
+}
+
+/** How a read the deadline cut ended: no answer, or a paced 429, named by its code, whose pause the deadline ended. */
 function cutRead(read: string, err: unknown): string {
   return err instanceof MailstestApiError && isPacedRefusal(err.cause)
-    ? `${read} was refused 429 (rate limited) and the timeout left no room for its Retry-After`
+    ? `${read} was refused 429 ${err.cause.code} and the timeout left no room for its Retry-After`
     : `${read} got no answer`;
 }
 
@@ -113,9 +147,12 @@ export async function receiveEmail(
   // its timeout. Every cut below throws instead, under `.not` too, since a
   // check the timeout ended first proved no absence (and a decoded match
   // could have followed an undecoded candidate).
-  const fail = (): ReceiveEmailOutcome => {
+  const fail = (
+    wait: WaitResult,
+    since: string | undefined,
+  ): ReceiveEmailOutcome => {
     if (undecoded !== undefined) throw notDecoded(undecoded);
-    return { pass: false, observed: [...observed.values()] };
+    return { pass: false, observed: [...observed.values()], wait, since };
   };
   const unfinished = (why: string, cause?: unknown): Error =>
     new Error(
@@ -261,7 +298,7 @@ export async function receiveEmail(
       throw unfinished('no time was left to wait for new mail');
     const startedEmpty = since === undefined;
     const r = await reader.waitForEmail({ timeout: remaining, since });
-    if (r.timedOut || r.message === null) return fail();
+    if (r.timedOut || r.message === null) return fail(r, since);
 
     if (startedEmpty) {
       // A cursor-less wait on an empty inbox has no pin to resolve from —

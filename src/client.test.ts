@@ -203,7 +203,7 @@ test('an explicitly empty wait cursor is forwarded, not silently dropped to curs
   );
 });
 
-test('a timeout the server counts with `evicted` reaches the tester without the field: it waits for ms-158', async () => {
+test('a timeout the server counts with `evicted` reaches the tester with the count as answered; a timeout without it carries none', async () => {
   const urls: string[] = [];
   const client = createClient({
     baseUrl: 'http://x',
@@ -224,11 +224,117 @@ test('a timeout the server counts with `evicted` reaches the tester without the 
     urls.some((u) => u.includes('/wait?') && u.includes('to=a%40example.com')),
     `a scoped wait was asked: ${urls.join(' ')}`,
   );
-  // Before any `in` check: it would narrow `result` and hide this line's error.
-  // @ts-expect-error `evicted` stays out of the public WaitResult until ms-158
-  void result.evicted;
-  assert.deepEqual(result, { timedOut: true, message: null });
-  assert.ok(!('evicted' in result), 'evicted: held back from the SDK value');
+  // The public type declares the count: optional, a number.
+  const count: number | undefined = result.evicted;
+  assert.equal(count, 1);
+  assert.deepEqual(result, { timedOut: true, message: null, evicted: 1 });
+
+  const plain = createClient({
+    baseUrl: 'http://x',
+    apiKey: 'mtst_api_secret',
+    fetchImpl: async () =>
+      new Response('{"timedOut":true,"message":null}', { status: 200 }),
+  });
+  const unscoped = await plain.inbox('in_1').waitForEmail({ timeout: 50 });
+  assert.deepEqual(unscoped, { timedOut: true, message: null });
+  assert.ok(!('evicted' in unscoped), 'no count answered, none handed out');
+});
+
+/** The error a client holding `apiKey` raises for one answer of `status` with `body`. */
+async function refusalOf(
+  status: number,
+  body: string,
+  apiKey = 'mtst_api_secret',
+): Promise<MailstestApiError> {
+  const client = createClient({
+    baseUrl: 'http://x',
+    apiKey,
+    fetchImpl: async () => new Response(body, { status }),
+  });
+  try {
+    await client.listInboxes();
+  } catch (err) {
+    assert.ok(err instanceof MailstestApiError, String(err));
+    return err;
+  }
+  assert.fail('the answer was not refused');
+}
+
+test('a refusal carries the API error code as `code` and names it in its message; no code, no word', async () => {
+  for (const code of [
+    'rate-limited',
+    'too-many-waits',
+    'wait-budget-exhausted',
+    'not-found',
+  ]) {
+    // 409: an ordinary verb sends a paced 429 again after its pause, which
+    // would only slow the test; the code is read the same for any status.
+    const err = await refusalOf(409, JSON.stringify({ error: code }));
+    assert.equal(err.code, code);
+    assert.equal(
+      err.message,
+      `mailstest API request failed with 409 ${code} for http://x/v1/inboxes`,
+    );
+  }
+  const longest = `a${'b'.repeat(63)}`;
+  assert.equal(
+    (await refusalOf(400, JSON.stringify({ error: longest }))).code,
+    longest,
+    '64 characters is a code',
+  );
+  for (const [why, body] of [
+    ['65 characters', JSON.stringify({ error: `${longest}c` })],
+    ['capitals', '{"error":"Rate-Limited"}'],
+    ['empty', '{"error":""}'],
+    ['a number', '{"error":429}'],
+    ['not JSON', 'Internal Server Error'],
+    ['an array', '["rate-limited"]'],
+    ['null', 'null'],
+    ['no error key', '{"message":"rate-limited"}'],
+  ] as const) {
+    const err = await refusalOf(500, body);
+    assert.equal(err.code, undefined, why);
+    assert.equal(
+      err.message,
+      'mailstest API request failed with 500 for http://x/v1/inboxes',
+      why,
+    );
+  }
+});
+
+test('the key reaches neither `code` nor the message, even as the error code itself', async () => {
+  const key = 'mtst_api_secret';
+  for (const body of [
+    JSON.stringify({ error: key }),
+    JSON.stringify({ error: 'wait-budget-exhausted', echo: key }),
+  ]) {
+    const err = await refusalOf(429, body);
+    assert.ok(!String(err.code).includes(key), `code: ${err.code}`);
+    assert.ok(!err.message.includes(key), err.message);
+    assert.ok(!err.body.includes(key), err.body);
+  }
+  // A key that is itself of a code's form: the code is read from the
+  // scrubbed body, so it never becomes the key.
+  const slugKey = 'leaky-key';
+  const err = await refusalOf(409, JSON.stringify({ error: slugKey }), slugKey);
+  assert.equal(err.code, undefined, 'the scrubbed code is no code');
+  assert.ok(!err.message.includes(slugKey), err.message);
+});
+
+test('a transport failure has no error code', async () => {
+  const client = createClient({
+    baseUrl: 'http://x',
+    apiKey: 'mtst_api_secret',
+    fetchImpl: async () => {
+      throw new Error('{"error":"rate-limited"}');
+    },
+  });
+  await assert.rejects(client.listInboxes(), (err: unknown) => {
+    assert.ok(err instanceof MailstestApiError);
+    assert.equal(err.status, 0);
+    assert.equal(err.code, undefined);
+    return true;
+  });
 });
 
 test('the key never leaks via the URL when passed as a wait cursor', async () => {

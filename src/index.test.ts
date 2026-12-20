@@ -163,13 +163,13 @@ test('the outcome table, body hang: a body read with no answer at the deadline t
   );
 });
 
-test('the outcome table, 429 with no room: a paced 429 on a list or body read whose pause the deadline ends throws did not finish naming the rate limit, under both forms', async () => {
+test('the outcome table, 429 with no room: a paced 429 on a list or body read whose pause the deadline ends throws did not finish naming the 429 by its code, under both forms', async () => {
   await bothForms(
     inboxAnswering(() => refused(429, 'rate-limited', '60')),
     { subject: 'hi' },
     100,
     didNotFinish(
-      'a list read was refused 429 (rate limited) and the timeout left no room for its Retry-After',
+      'a list read was refused 429 rate-limited and the timeout left no room for its Retry-After',
       100,
       { status: 429 },
     ),
@@ -181,7 +181,7 @@ test('the outcome table, 429 with no room: a paced 429 on a list or body read wh
     { subject: 'hi', bodyContains: 'confirm' },
     100,
     didNotFinish(
-      'the body read of message m_1 was refused 429 (rate limited) and the timeout left no room for its Retry-After',
+      'the body read of message m_1 was refused 429 too-many-waits and the timeout left no room for its Retry-After',
       100,
       { status: 429 },
     ),
@@ -242,6 +242,71 @@ test('a toReceiveEmail failure names to, lists only mail delivered to it and pri
       assert.ok(!text.includes('mtst_api_secret'));
       return true;
     },
+  );
+});
+
+/** The failure text of a finished check whose wait answered `wait`, the address's backlog being `backlog`. */
+async function failureWith(
+  wait: Record<string, unknown>,
+  backlog: (typeof m1)[],
+  to: string | undefined,
+): Promise<string> {
+  const inbox = inboxAnswering((route) =>
+    Promise.resolve(
+      route === 'wait'
+        ? Response.json(wait)
+        : Response.json({ messages: backlog, nextCursor: null }),
+    ),
+  );
+  const criteria: ReceiveEmailCriteria =
+    to === undefined ? { subject: 'nope' } : { to, subject: 'nope' };
+  let text = '';
+  await assert.rejects(
+    expect(inbox).toReceiveEmail(criteria, { timeout: 50 }),
+    (err: unknown) => {
+      text = (err as Error).message;
+      assert.ok(!text.includes(KEY), 'the key stays out');
+      return true;
+    },
+  );
+  return text;
+}
+
+test('a toReceiveEmail failure says how its wait ended, in the API’s own count: evicted N after the cursor, 1000 or more, 0, not known, or no `to`', async () => {
+  const to = 't@example.com';
+  const timeout = { timedOut: true, message: null };
+  const outcome = (text: string) =>
+    /within the timeout; (.*); observed instead/.exec(text)?.[1];
+
+  assert.equal(
+    outcome(await failureWith({ ...timeout, evicted: 2 }, [m1], to)),
+    "the wait timed out with evicted: 2 — the inbox's limits evicted 2 messages delivered to t@example.com after message m_1 in the last 24 hours",
+    'evicted N names the count, the address and the cursor it counted after',
+  );
+  assert.equal(
+    outcome(await failureWith({ ...timeout, evicted: 1 }, [], to)),
+    "the wait timed out with evicted: 1 — the inbox's limits evicted 1 message delivered to t@example.com in the last 24 hours",
+    'a wait with no cursor names none',
+  );
+  assert.equal(
+    outcome(await failureWith({ ...timeout, evicted: 1000 }, [m1], to)),
+    "the wait timed out with evicted: 1000 — the inbox's limits evicted 1000 or more messages delivered to t@example.com after message m_1 in the last 24 hours",
+    'the cap reads as 1000 or more',
+  );
+  assert.equal(
+    outcome(await failureWith({ ...timeout, evicted: 0 }, [m1], to)),
+    'the wait timed out with evicted: 0 — no eviction of mail delivered to t@example.com after message m_1 is recorded in the last 24 hours',
+    'evicted 0: none recorded',
+  );
+  assert.equal(
+    outcome(await failureWith(timeout, [m1], to)),
+    'the wait timed out; the count of evicted messages to t@example.com is not known',
+    'no count in the answer: not known, never 0',
+  );
+  assert.equal(
+    outcome(await failureWith(timeout, [m1], undefined)),
+    'the wait timed out; a wait without `to` does not count evictions — name `to` to learn them',
+    'no `to`: nothing counted',
   );
 });
 

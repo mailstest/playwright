@@ -346,3 +346,44 @@ test('a 429 that asks for more than the room left is raised with its status', as
   );
   assert.deepEqual(h.sleeps, []);
 });
+
+const counted = (evicted: number): WaitResult => ({
+  timedOut: true,
+  message: null,
+  evicted,
+});
+
+test('a chained expiry is its last quiet leg as answered — 1 then 5 is 5, 5 then 1 is 1, never the first or the largest', async () => {
+  for (const [legs, want] of [
+    [[counted(1), counted(5), counted(7)], counted(7)],
+    [[counted(5), counted(1), counted(0)], counted(0)],
+    [[counted(7), counted(1000), counted(1)], counted(1)],
+  ] as const) {
+    const { request, opts } = script([...legs]);
+    const result = await chainWait(request, { ...opts, timeoutMs: 120_000 });
+    assert.deepEqual(result, want);
+  }
+});
+
+test('a last leg with no count ends the chain with none, whatever an earlier leg counted', async () => {
+  const { request, opts } = script([counted(3), counted(2), quiet]);
+  const result = await chainWait(request, { ...opts, timeoutMs: 120_000 });
+  assert.deepEqual(result, quiet);
+  assert.ok(!('evicted' in result), 'no count answered last, none handed out');
+});
+
+test('an expiry no leg answered carries no count', async () => {
+  const { h, request, opts } = script([counted(1)]);
+  const result = await chainWait(request, { ...opts, timeoutMs: 0 });
+  assert.deepEqual(h.calls, [], 'no leg was sent');
+  assert.deepEqual(result, quiet);
+  assert.ok(!('evicted' in result));
+});
+
+test('a cut after a counted quiet leg is raised, never answered as that leg', async () => {
+  const { request, opts } = script([counted(1), apiError(503)]);
+  await assert.rejects(
+    chainWait(request, { ...opts, timeoutMs: 56_500 }),
+    (e: unknown) => e instanceof MailstestApiError && e.status === 503,
+  );
+});

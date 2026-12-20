@@ -70,7 +70,7 @@ if (got !== want) {
 # unresolved `zod` import in a .d.ts as `any`, and the unrelated-value
 # assignments below are what catch it
 cat >check.mts <<'EOF'
-import { createClient, expect, type ApiKeyIssuance, type ApiKeyReveal, type InboxCredentials, type InboxIssuance, type InboxSummary, type MailstestClient, MailstestScopeError, type RecipientHandle, type MessageDetail, type MessageSummary, type WaitResult } from '@mailstest/playwright';
+import { createClient, expect, type ApiKeyIssuance, type ApiKeyReveal, type InboxCredentials, type InboxIssuance, type InboxSummary, type MailstestApiError, type MailstestClient, MailstestScopeError, type RecipientHandle, type MessageDetail, type MessageSummary, type WaitResult } from '@mailstest/playwright';
 import { createClient as createBareClient } from '@mailstest/playwright/client';
 import { composeAddress, type MailstestOptions, type MailstestRun, mailstestFixtures } from '@mailstest/playwright/fixtures';
 
@@ -97,6 +97,15 @@ export const n6: InboxIssuance = 42;
 export const n7: ApiKeyIssuance = 42;
 // @ts-expect-error a number is no ApiKeyReveal
 export const n8: ApiKeyReveal = 42;
+// The wait's count and the API error's code are typed: a .d.ts that drops
+// either fails the first line of its pair, one that widens it to `any` leaves
+// the second's directive unused
+export const count: number | undefined = (null as unknown as WaitResult).evicted;
+// @ts-expect-error `evicted` is a number, never a string
+export const countText: string = (null as unknown as WaitResult).evicted;
+export const code: string | undefined = (null as unknown as MailstestApiError).code;
+// @ts-expect-error `code` is a string, never a number
+export const codeNumber: number = (null as unknown as MailstestApiError).code;
 // @ts-expect-error '.': a client is built from a base URL and a key, never from a key alone
 createClient({ apiKey: 'k' });
 // @ts-expect-error '/client': a client is built from a base URL and a key, never from a key alone
@@ -108,7 +117,7 @@ tsc --noEmit --strict --skipLibCheck --module nodenext --moduleResolution nodene
 
 # The same DTO guard for a CommonJS consumer (.cts)
 cat >check.cts <<'EOF'
-import type { InboxCredentials, InboxSummary, MessageDetail, MessageSummary, WaitResult } from '@mailstest/playwright';
+import type { InboxCredentials, InboxSummary, MailstestApiError, MessageDetail, MessageSummary, WaitResult } from '@mailstest/playwright';
 // @ts-expect-error a number is no InboxSummary
 export const c1: InboxSummary = 42;
 // @ts-expect-error a number is no MessageSummary
@@ -119,6 +128,12 @@ export const c3: MessageDetail = 42;
 export const c4: WaitResult = 42;
 // @ts-expect-error a number is no InboxCredentials
 export const c5: InboxCredentials = 42;
+export const c6: number | undefined = (null as unknown as WaitResult).evicted;
+// @ts-expect-error `evicted` is a number, never a string
+export const c7: string = (null as unknown as WaitResult).evicted;
+export const c8: string | undefined = (null as unknown as MailstestApiError).code;
+// @ts-expect-error `code` is a string, never a number
+export const c9: number = (null as unknown as MailstestApiError).code;
 EOF
 tsc --noEmit --strict --skipLibCheck --module nodenext --moduleResolution nodenext check.cts
 

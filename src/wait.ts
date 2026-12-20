@@ -74,12 +74,16 @@ export async function chainWait(
   let followUp = false;
   let pauseMs = MIN_FOLLOW_UP_LEG_MS;
   let cut: MailstestApiError | undefined;
+  // The last leg that answered its timeout, as parsed: the chain's expiry is
+  // that answer, its `evicted` the API's own word, never a count of ours.
+  let expiry: WaitResult | undefined;
   for (;;) {
     const remainingMs = deadline - now();
     if (remainingMs <= 0 || (followUp && remainingMs < MIN_FOLLOW_UP_LEG_MS)) {
       // A pause that overran the deadline raises its cut: an outage is never an expiry.
       if (cut !== undefined) throw cut;
-      return { timedOut: true, message: null };
+      // No leg answered (a timeout of 0): an expiry the API never counted.
+      return expiry ?? { timedOut: true, message: null };
     }
     followUp = true;
     const timeoutSeconds = Math.min(
@@ -106,6 +110,7 @@ export async function chainWait(
       continue;
     }
     if (!result.timedOut) return result;
+    expiry = result;
     cut = undefined;
     pauseMs = MIN_FOLLOW_UP_LEG_MS;
   }

@@ -17,11 +17,14 @@ export type MessageSummary = z.infer<typeof schemas.messageSummary>;
 export type MessageDetail = z.infer<typeof schemas.messageDetailResponse>;
 export type MessageLinks = { links: MessageLink[] };
 export type MessageCodes = { codes: MessageCode[] };
-/** The wait's outcome as the SDK hands it out: the server's `evicted` count is held back until ms-158 gives it to testers. */
-export type WaitResult = Omit<
-  z.infer<typeof schemas.waitForEmailResponse>,
-  'evicted'
->;
+/**
+ * The wait's outcome: the message, or a timeout. A timed-out wait on an
+ * address carries `evicted` exactly as the API's last answer gave it — how
+ * many messages to that address the inbox's limits evicted in the last 24
+ * hours after `since` (1000 means 1000 or more) — and none when that answer
+ * had none. The SDK never computes it.
+ */
+export type WaitResult = z.infer<typeof schemas.waitForEmailResponse>;
 /**
  * What a create answers: the new inbox's identity plus its SMTP credential —
  * or, for a create repeated under the same idempotency key, that identity
@@ -44,7 +47,7 @@ export type ApiKeyReveal = z.infer<typeof schemas.apiKeyRevealResponse>;
 export type ApiKeyIssuance = Extract<ApiKeyReveal, { replayed: false }>;
 
 // Bumped together with package.json's version; a unit test holds the two equal.
-const SDK_VERSION = '0.2.1';
+const SDK_VERSION = '0.3.0';
 // Names the client family and version in every request; it carries no secret.
 const USER_AGENT = `mailstest-playwright/${SDK_VERSION} node/${process.versions.node.split('.')[0]}`;
 
@@ -64,12 +67,29 @@ export function redactSecret(text: string, secret: string): string {
   return text.split(secret).join('[redacted]');
 }
 
-// The message deliberately carries status + URL only — never headers, never
-// the key. status 0 means a transport-level failure (never a real HTTP
-// response) — abort/timeout or a redacted rethrow of whatever the fetch
-// implementation threw.
+/** An API error code: lowercase letters, digits and hyphens, as the API's `{"error":"<code>"}` bodies write them. */
+const ERROR_CODE = /^[a-z][a-z0-9-]{0,63}$/;
+
+/** The `error` code of an answer's (already scrubbed) JSON body, or undefined when it has none of that form. */
+function errorCodeOf(body: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (typeof parsed !== 'object' || parsed === null) return undefined;
+    const code = (parsed as { error?: unknown }).error;
+    return typeof code === 'string' && ERROR_CODE.test(code) ? code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The message deliberately carries status, the API's error code + URL only —
+// never headers, never the key. status 0 means a transport-level failure
+// (never a real HTTP response) — abort/timeout or a redacted rethrow of
+// whatever the fetch implementation threw.
 export class MailstestApiError extends Error {
   readonly status: number;
+  /** The API's error code from the answer's body (`rate-limited`, `too-many-waits`, `wait-budget-exhausted`, `not-found`, …); undefined when the answer carries none, status 0 included. */
+  readonly code: string | undefined;
   readonly body: string;
   /** The request's URL, already redacted of this client's own key — kept so a caller holding a second secret can rebuild a fully redacted copy. */
   readonly url: string;
@@ -83,12 +103,14 @@ export class MailstestApiError extends Error {
     /** Only ever another MailstestApiError, already scrubbed: the paced 429 whose pause the caller's signal ended. */
     cause?: MailstestApiError,
   ) {
+    const code = status === 0 ? undefined : errorCodeOf(body);
     super(
-      `mailstest API request failed with ${status} for ${url}`,
+      `mailstest API request failed with ${status}${code === undefined ? '' : ` ${code}`} for ${url}`,
       cause === undefined ? undefined : { cause },
     );
     this.name = 'MailstestApiError';
     this.status = status;
+    this.code = code;
     this.body = body;
     this.url = url;
     this.retryAfterMs = retryAfterMs;
@@ -109,12 +131,7 @@ function retryAfterMsOf(res: Response): number | undefined {
  */
 export function isPacedRefusal(err: unknown): err is MailstestApiError {
   if (!(err instanceof MailstestApiError) || err.status !== 429) return false;
-  try {
-    const slug = (JSON.parse(err.body) as { error?: unknown }).error;
-    return slug === 'rate-limited' || slug === 'too-many-waits';
-  } catch {
-    return false;
-  }
+  return err.code === 'rate-limited' || err.code === 'too-many-waits';
 }
 
 /** The longest an ordinary verb waits out one 429 before its one retry. */

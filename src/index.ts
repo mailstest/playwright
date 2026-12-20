@@ -2,7 +2,7 @@ import { expect as baseExpect } from '@playwright/test';
 import type { InboxHandle } from './client.js';
 import { describeCriteria } from './criteria.js';
 import type { ReceiveEmailCriteria } from './matcher.js';
-import { receiveEmail } from './matcher.js';
+import { describeWaitEnd, receiveEmail } from './matcher.js';
 
 export * from './client.js';
 export {
@@ -37,6 +37,7 @@ export const expect = baseExpect.extend({
           message: () =>
             inbox.redactSecrets(
               `expected inbox ${inbox.id} to receive an email matching ${describeCriteria(criteria)} within the timeout;` +
+                ` ${describeWaitEnd(outcome.wait, criteria.to, outcome.since)};` +
                 ` observed instead: ${outcome.observed.length === 0 ? 'no mail' : outcome.observed.map((m) => `"${m.subject}" from ${m.senderAddress}`).join(', ')}` +
                 (criteria.to === undefined
                   ? ''
