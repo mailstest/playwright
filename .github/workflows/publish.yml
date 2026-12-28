@@ -9,7 +9,13 @@
 # The build job installs, type-checks, tests, packs and pack-smokes the
 # tarball, and can mint no token. The publish job, the only one that can,
 # runs no dependency code: it checks that the tarball it downloads is the one
-# the build job packed, and publishes it.
+# the build job packed, and publishes it. The release job, the only one that
+# can write to this repository, and only with its own GITHUB_TOKEN, runs
+# after the publish: once npm serves the version with the build's integrity,
+# it creates the GitHub Release on the existing tag, with the notes the commit
+# `Release <version>` carries as its body (.github/release.sh). A Release the
+# tag already has is left as it is. A red release job is run again with
+# "Re-run failed jobs", which repeats it alone and never the publish.
 name: Publish
 
 on:
@@ -37,6 +43,14 @@ jobs:
           node-version: 26.13.0
       - name: The tag names the manifest's version
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      # The Release's notes are this commit's body: malformed ones stop the
+      # run here, before the npm approval, so no version reaches npm without them
+      - name: The commit is the version's release and carries its notes
+        run: |
+          set -eu
+          test "$(git log -1 --format=%s)" = "Release ${GITHUB_REF_NAME#v}"
+          git log -1 --pretty=format:%B | sed -n '3,$p' >"$RUNNER_TEMP/notes.md"
+          sh .github/release.sh check-notes "$RUNNER_TEMP/notes.md"
       - name: The manifest is publishable and names this repository
         run: node -e "const p = require('./package.json'); if (p.private || p.repository?.url !== 'git+https://github.com/mailstest/playwright.git') process.exit(1)"
       - run: pnpm install --frozen-lockfile
@@ -86,3 +100,31 @@ jobs:
           echo "integrity: $got"
           test "$got" = "$PACKED"
           npm publish "$t" --provenance --access public
+
+  release:
+    needs: [build, publish]
+    runs-on: ubuntu-26.04
+    # 20 asks of at most 20 s, 30 s apart, end well inside this
+    timeout-minutes: 20
+    # one Release at a time per version, release.yml's runs among them
+    concurrency:
+      group: github-release-${{ github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      # the script alone, at this run's commit; no dependency is installed
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release.sh
+          sparse-checkout-cone-mode: false
+      # npm view reads the registry; Node 26.13.0 bundles npm 11.20.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.0
+      - name: Create the GitHub Release once npm serves the tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTEGRITY: ${{ needs.build.outputs.integrity }}
+        run: sh .github/release.sh publish

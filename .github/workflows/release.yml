@@ -1,0 +1,57 @@
+# Creates the GitHub Release of a version npm already serves, when its
+# Publish run left none (the publish succeeded and the release job did not
+# run, or the version predates it). Started by hand only:
+#   gh workflow run release.yml --ref main -f version=<version> \
+#     -f integrity=<the publish job's integrity line> -F notes=@<notes file>
+# It holds one job, with the release job's rights alone and the same script:
+# the tag must already name the commit `Release <version>`, a Release the tag
+# has is left as it is, and npm must serve the version with that integrity
+# before the Release is created on the tag. No job here can mint npm's token
+# or sits in the `npm` environment, and nothing here publishes: npm's trusted
+# publisher names publish.yml alone.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version npm serves, without the v
+        required: true
+        type: string
+      integrity:
+        description: The integrity line its Publish run printed (sha512-…)
+        required: true
+        type: string
+      notes:
+        description: The release notes, Breaking changes then Changes
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    concurrency:
+      group: github-release-v${{ inputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.0
+      # the inputs reach the script as variables, never as workflow text
+      - name: Create the GitHub Release once npm serves the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          INTEGRITY: ${{ inputs.integrity }}
+          NOTES: ${{ inputs.notes }}
+        run: sh .github/release.sh recover
