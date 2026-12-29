@@ -15,7 +15,8 @@ const REQUEST_CEILING_SECONDS = 55; // the /v1 endpoint's per-request cap — a 
  * reads are bounded by the leg itself) and answers 503 instead of a result —
  * so a leftover below this is spent as the deadline, and the leg that just
  * answered is the chain's answer. The first leg is always issued, whatever
- * the budget. One second is the server's own Retry-After granularity.
+ * the budget: with none left (a timeout of 0) it asks for this one second, as
+ * the API refuses 0. One second is the server's own Retry-After granularity.
  */
 const MIN_FOLLOW_UP_LEG_MS = 1_000;
 const MAX_PAUSE_MS = 8_000;
@@ -25,8 +26,17 @@ const MAX_PACED_PAUSE_MS = 60_000;
 /** The longest timeout a caller may ask a wait for: past it the inbox's wait budget (30 minutes an hour) would be spent by one call. */
 export const MAX_WAIT_TIMEOUT_MS = 900_000;
 
-/** Refuses a timeout over the cap before any request; `who` names the caller's verb. */
+/**
+ * Refuses a timeout that is not a finite number, or is over the cap, before any
+ * request; `who` names the caller's verb. A NaN (a `Number()` of an unset
+ * variable) compares false with every deadline, so its wait would never end.
+ */
 export function assertWaitTimeout(timeoutMs: number, who: string): void {
+  if (!Number.isFinite(timeoutMs)) {
+    throw new RangeError(
+      `${who}: a timeout must be a finite number of milliseconds, got ${timeoutMs}`,
+    );
+  }
   if (timeoutMs > MAX_WAIT_TIMEOUT_MS) {
     throw new RangeError(
       `${who}: a timeout of ${timeoutMs} ms is over the 15-minute cap (${MAX_WAIT_TIMEOUT_MS} ms)`,
@@ -71,7 +81,6 @@ export async function chainWait(
     opts.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const deadline = now() + opts.timeoutMs;
-  let followUp = false;
   let pauseMs = MIN_FOLLOW_UP_LEG_MS;
   let cut: MailstestApiError | undefined;
   // The last leg that answered its timeout, as parsed: the chain's expiry is
@@ -79,16 +88,15 @@ export async function chainWait(
   let expiry: WaitResult | undefined;
   for (;;) {
     const remainingMs = deadline - now();
-    if (remainingMs <= 0 || (followUp && remainingMs < MIN_FOLLOW_UP_LEG_MS)) {
+    if (remainingMs < MIN_FOLLOW_UP_LEG_MS) {
       // A pause that overran the deadline raises its cut: an outage is never an expiry.
       if (cut !== undefined) throw cut;
-      // No leg answered (a timeout of 0): an expiry the API never counted.
-      return expiry ?? { timedOut: true, message: null };
+      if (expiry !== undefined) return expiry;
     }
-    followUp = true;
+    // Neither set: the first leg, sent even when no time is left.
     const timeoutSeconds = Math.min(
       REQUEST_CEILING_SECONDS,
-      remainingMs / 1000,
+      (remainingMs > 0 ? remainingMs : MIN_FOLLOW_UP_LEG_MS) / 1000,
     );
     let result: WaitResult;
     try {

@@ -3,9 +3,10 @@
  *
  * One test is one address on the app's one inbox. Setup sends no request: it
  * composes an address no other test shares and hands the test the inbox beside
- * it. Teardown is one request, the scoped clear of that address's mail. Nothing
- * else is made, so a killed worker or a cancelled build leaves only mail that
- * the inbox's own ring and retention remove.
+ * it. Teardown is one call, the scoped clear of that address's mail, or none
+ * after a failed test, whose mail stays for a person to read. Nothing else is
+ * made, so a killed worker or a cancelled build leaves only mail that the
+ * inbox's own ring and retention remove.
  *
  * Two plain functions carry the whole run — `provisionRun` and `teardownRun`,
  * neither importing Playwright — and the `extend` wiring below is a thin
@@ -54,6 +55,12 @@ export interface MailstestConfig {
   inboxId: string;
   /** Domain of the address each test gets. Defaults to example.com; for an app that refuses it at sign-up. */
   addressDomain?: string;
+  /**
+   * Whether a failed test keeps its mail, for a person to open from the
+   * dashboard link in the failure; the inbox's ring and retention remove it.
+   * Defaults to true; false clears after every test.
+   */
+  keepOnFailure?: boolean;
 }
 
 /**
@@ -311,6 +318,10 @@ export const mailstestFixtures: Fixtures<{
         name: testInfo.title,
       });
       await use(provisioned.run);
+      // The body and its `afterEach` hooks have ended. A `test.fail()` that
+      // failed ended as expected, so its mail goes.
+      const failed = testInfo.status !== testInfo.expectedStatus;
+      if (failed && mailstestConfig.keepOnFailure !== false) return;
       await teardownRun(provisioned);
     },
     { timeout: FIXTURE_TIMEOUT_MS },

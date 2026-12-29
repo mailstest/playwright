@@ -119,6 +119,41 @@ test('the outcome table, absent: a check that finished with no match passes not.
   );
 });
 
+test('a timeout that is no finite number throws RangeError before any request: waitForEmail on an inbox and on an address, toReceiveEmail under both forms', async () => {
+  for (const timeout of [Number.NaN, Number.POSITIVE_INFINITY]) {
+    let requests = 0;
+    const inbox = inboxAnswering((route) => {
+      // A wait that asks again and again ends here, not in a hung test.
+      if (++requests > 3) return refused(404, 'not-found');
+      return route === 'wait'
+        ? timedOut()
+        : Promise.resolve(Response.json({ messages: [], nextCursor: null }));
+    });
+    const saysSo =
+      (who: string) =>
+      (err: unknown): true => {
+        assert.ok(err instanceof RangeError, String(err));
+        assert.equal(
+          err.message,
+          `${who}: a timeout must be a finite number of milliseconds, got ${timeout}`,
+        );
+        return true;
+      };
+    for (const handle of [inbox, inbox.recipient('t@example.com')])
+      await assert.rejects(
+        async () => handle.waitForEmail({ timeout }),
+        saysSo('waitForEmail'),
+      );
+    await bothForms(
+      inbox,
+      { subject: 'hi' },
+      timeout,
+      saysSo('toReceiveEmail'),
+    );
+    assert.equal(requests, 0);
+  }
+});
+
 test('the outcome table, 503: a list read or a body read answered 503 raises it under both forms', async () => {
   // The wait answers its timeout: a 503 the matcher swallowed would end as a no-match.
   await bothForms(
@@ -184,6 +219,29 @@ test('the outcome table, 429 with no room: a paced 429 on a list or body read wh
       'the body read of message m_1 was refused 429 too-many-waits and the timeout left no room for its Retry-After',
       100,
       { status: 429 },
+    ),
+  );
+});
+
+test('a check that did not finish prints the dashboard link of the address it named, the key scrubbed, under both forms', async () => {
+  const cut = 'a list read got no answer';
+  const link = (to: string) =>
+    `; the mail in the dashboard: http://sut.test/inboxes/in_1?to=${encodeURIComponent(to)}`;
+  const hanging = inboxAnswering((_route, init) => hang(init));
+  await bothForms(
+    hanging,
+    { to: 'T-1+a@example.com', subject: 'hi' },
+    100,
+    didNotFinish(`${cut}${link('T-1+a@example.com')}`, 100),
+  );
+  // An address holding the key: the link carries it no further.
+  await bothForms(
+    hanging,
+    { to: `${KEY}@example.com`, subject: 'hi' },
+    100,
+    didNotFinish(
+      `${cut}${link('KEY@example.com').replace('KEY', '[redacted]')}`,
+      100,
     ),
   );
 });

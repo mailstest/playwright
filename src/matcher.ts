@@ -136,8 +136,9 @@ export async function receiveEmail(
   }
   // Backlog walk and wait read through the address; the detail read of a
   // candidate (`evaluate`) is by id and stays on the inbox.
-  const reader =
-    criteria.to === undefined ? inbox : inbox.recipient(criteria.to);
+  const scoped =
+    criteria.to === undefined ? undefined : inbox.recipient(criteria.to);
+  const reader = scoped ?? inbox;
   const now = opts.now ?? (() => performance.now());
   const deadline = now() + opts.timeout;
   const observed = new Map<string, MessageSummary>();
@@ -156,7 +157,12 @@ export async function receiveEmail(
   };
   const unfinished = (why: string, cause?: unknown): Error =>
     new Error(
-      `mailstest: toReceiveEmail did not finish its check within the ${opts.timeout} ms timeout: ${why}`,
+      inbox.redactSecrets(
+        `mailstest: toReceiveEmail did not finish its check within the ${opts.timeout} ms timeout: ${why}` +
+          (scoped === undefined
+            ? ''
+            : `; the mail in the dashboard: ${scoped.dashboardUrl}`),
+      ),
       cause === undefined ? undefined : { cause },
     );
   const skip = (candidate: MessageSummary): void => {

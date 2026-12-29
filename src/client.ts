@@ -47,7 +47,7 @@ export type ApiKeyReveal = z.infer<typeof schemas.apiKeyRevealResponse>;
 export type ApiKeyIssuance = Extract<ApiKeyReveal, { replayed: false }>;
 
 // Bumped together with package.json's version; a unit test holds the two equal.
-const SDK_VERSION = '0.3.0';
+const SDK_VERSION = '0.4.0';
 // Names the client family and version in every request; it carries no secret.
 const USER_AGENT = `mailstest-playwright/${SDK_VERSION} node/${process.versions.node.split('.')[0]}`;
 

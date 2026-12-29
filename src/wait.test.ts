@@ -276,6 +276,31 @@ test('a timeout of 900001 ms throws RangeError before any request', async () => 
   assert.equal(calls, 0);
 });
 
+test('a timeout that is no finite number throws RangeError before any request', async () => {
+  for (const timeoutMs of [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+  ]) {
+    let calls = 0;
+    await assert.rejects(
+      chainWait(
+        async () => {
+          // A wait that asks again and again ends here, not in a hung test.
+          if (++calls > 3) throw new Error('the wait never ends');
+          return { timedOut: true, message: null };
+        },
+        { timeoutMs },
+      ),
+      (e: unknown) =>
+        e instanceof RangeError &&
+        e.message ===
+          `waitForEmail: a timeout must be a finite number of milliseconds, got ${timeoutMs}`,
+    );
+    assert.equal(calls, 0);
+  }
+});
+
 test('a timeout of exactly 900000 ms is accepted', async () => {
   const result = await chainWait(
     async () => ({ timedOut: false, message: summary }),
@@ -372,12 +397,59 @@ test('a last leg with no count ends the chain with none, whatever an earlier leg
   assert.ok(!('evicted' in result), 'no count answered last, none handed out');
 });
 
-test('an expiry no leg answered carries no count', async () => {
-  const { h, request, opts } = script([counted(1)]);
-  const result = await chainWait(request, { ...opts, timeoutMs: 0 });
-  assert.deepEqual(h.calls, [], 'no leg was sent');
-  assert.deepEqual(result, quiet);
-  assert.ok(!('evicted' in result));
+test('a timeout of 0 sends exactly one request, for one second, and answers what it answered: stored mail or the timeout', async () => {
+  for (const [answer, want] of [
+    [delivered, delivered],
+    [counted(1), counted(1)],
+    [quiet, quiet],
+  ] as const) {
+    const { h, request, opts } = script([answer]);
+    const result = await chainWait(request, {
+      ...opts,
+      since: 'm0',
+      timeoutMs: 0,
+    });
+    assert.deepEqual(h.calls, [{ timeoutSeconds: 1, since: 'm0' }]);
+    assert.deepEqual(result, want);
+  }
+});
+
+test('a timeout of 0 whose one request is refused or cut raises it, never a timeout', async () => {
+  for (const status of [0, 429, 503]) {
+    const { h, request, opts } = script([apiError(status)]);
+    await assert.rejects(
+      chainWait(request, { ...opts, timeoutMs: 0 }),
+      (e: unknown) => e instanceof MailstestApiError && e.status === status,
+    );
+    assert.equal(h.calls.length, 1);
+    assert.deepEqual(h.sleeps, []);
+  }
+});
+
+test('a clock that ticks past a 1 ms timeout before the request still sends it', async () => {
+  let clock = 0;
+  const calls: number[] = [];
+  const result = await chainWait(
+    async ({ timeoutSeconds }) => {
+      calls.push(timeoutSeconds);
+      return delivered;
+    },
+    { timeoutMs: 1, now: () => clock++ },
+  );
+  assert.deepEqual(calls, [1]);
+  assert.deepEqual(result, delivered);
+});
+
+test('a timeout between 1 ms and 1 s is sent as given, once', async () => {
+  for (const timeoutMs of [1, 300, 999]) {
+    const { h, request, opts } = script([quiet]);
+    const result = await chainWait(request, { ...opts, timeoutMs });
+    assert.deepEqual(
+      h.calls.map((c) => c.timeoutSeconds),
+      [timeoutMs / 1000],
+    );
+    assert.deepEqual(result, quiet);
+  }
 });
 
 test('a cut after a counted quiet leg is raised, never answered as that leg', async () => {
