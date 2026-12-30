@@ -1,0 +1,29 @@
+# Runs the failed jobs of a red Publish run again, up to twice: three attempts
+# in all. It repeats no publish: publish.yml reads its earlier attempts and
+# never starts `npm publish` a second time. A cancelled run stays cancelled,
+# so cancelling is how a person stops a release.
+name: Retry
+
+on:
+  workflow_run:
+    workflows: [Publish]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: >-
+      ${{ github.event.workflow_run.event == 'push'
+      && contains(fromJSON('["failure", "timed_out"]'), github.event.workflow_run.conclusion)
+      && github.event.workflow_run.run_attempt < 3 }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Run the failed jobs again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"

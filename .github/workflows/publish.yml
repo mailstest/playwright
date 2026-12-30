@@ -3,19 +3,21 @@
 # one-time publish credential and attests the tarball's provenance to this
 # repository's commit and this workflow, so no npm token exists anywhere.
 # npm's trusted publisher names this file and the `npm` environment, so
-# neither is ever renamed; the environment's required reviewer approves each
-# run once the build job is green.
+# neither is ever renamed. Who may start a run is who may create a v* tag: the
+# repository's tag rulesets.
 #
 # The build job installs, type-checks, tests, packs and pack-smokes the
 # tarball, and can mint no token. The publish job, the only one that can,
 # runs no dependency code: it checks that the tarball it downloads is the one
-# the build job packed, and publishes it. The release job, the only one that
-# can write to this repository, and only with its own GITHUB_TOKEN, runs
-# after the publish: once npm serves the version with the build's integrity,
-# it creates the GitHub Release on the existing tag, with the notes the commit
-# `Release <version>` carries as its body (.github/release.sh). A Release the
-# tag already has is left as it is. A red release job is run again with
-# "Re-run failed jobs", which repeats it alone and never the publish.
+# the build job packed, and publishes it once. npm can accept a version and
+# lose the answer, so when an earlier attempt of this run started the publish,
+# a later one only reads npm; a version npm then does not serve needs the next
+# patch version. The release job, the only one that can write to this
+# repository, and only with its own GITHUB_TOKEN, runs after the publish: once
+# npm serves the version with the build's integrity, it creates the GitHub
+# Release on the existing tag, with the notes the commit `Release <version>`
+# carries as its body (.github/release.sh). A Release the tag already has is
+# left as it is. retry.yml runs a red run's failed jobs again, up to twice.
 name: Publish
 
 on:
@@ -44,7 +46,7 @@ jobs:
       - name: The tag names the manifest's version
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       # The Release's notes are this commit's body: malformed ones stop the
-      # run here, before the npm approval, so no version reaches npm without them
+      # run here, before the publish job, so no version reaches npm without them
       - name: The commit is the version's release and carries its notes
         run: |
           set -eu
@@ -77,8 +79,12 @@ jobs:
     # GitHub-hosted: trusted publishing refuses a self-hosted runner
     runs-on: ubuntu-26.04
     environment: npm
+    # 20 asks of at most 20 s, 30 s apart, end well inside this
+    timeout-minutes: 25
     permissions:
       id-token: write
+      # the steps of this run's earlier attempts
+      actions: read
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -89,7 +95,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26.13.0
-      - name: Publish the tested tarball
+      - name: The tarball is the one the build packed
         env:
           PACKED: ${{ needs.build.outputs.integrity }}
         run: |
@@ -99,7 +105,58 @@ jobs:
           # npm view's dist.integrity must equal this line after the publish
           echo "integrity: $got"
           test "$got" = "$PACKED"
-          npm publish "$t" --provenance --access public
+      # Not started: the job or its publish step was skipped, or the job failed
+      # before listing the step. Anything else counts as started, a job with no
+      # steps or one whose runner died among it. An attempt that cannot be read
+      # ends the job here, with nothing published
+      - name: Did an earlier attempt start the publish
+        id: earlier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          started=false
+          for a in $(seq 1 $((GITHUB_RUN_ATTEMPT - 1))); do
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$a/jobs?per_page=100")
+            was=$(jq -r '
+              [.jobs[] | select(.name == "publish")]
+              | if length == 1 then .[0] else error("the attempt lists no publish job") end
+              | [.steps[]? | select(.name == "npm publish")] as $p
+              | if .conclusion == "skipped" then false
+                elif ($p | length) > 0 then any($p[]; .conclusion != "skipped")
+                else (any(.steps[]?; .conclusion == "failure") | not) end' <<<"$jobs")
+            echo "attempt $a: npm publish started: $was"
+            if [ "$was" != false ]; then started=true; fi
+          done
+          echo "started=$started" >>"$GITHUB_OUTPUT"
+      # A failure may be a lost answer, so the next step decides, by what npm
+      # serves. The step above looks for this name: it is never renamed
+      - name: npm publish
+        if: steps.earlier.outputs.started == 'false'
+        continue-on-error: true
+        run: npm publish "$RUNNER_TEMP"/pkg/*.tgz --provenance --access public
+      - name: npm serves the tested tarball
+        env:
+          PACKED: ${{ needs.build.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          v="@mailstest/playwright@${GITHUB_REF_NAME#v}"
+          for n in $(seq 1 20); do
+            if [ "$n" != 1 ]; then sleep 30; fi
+            got=$(npm view "$v" dist.integrity --prefer-online --fetch-timeout=20000 --fetch-retries=0 2>/dev/null) || got=
+            if [ -z "$got" ]; then
+              echo "npm does not serve $v yet (ask $n of 20)"
+              continue
+            fi
+            if [ "$got" = "$PACKED" ]; then
+              echo "npm serves $v with the build's integrity"
+              exit 0
+            fi
+            echo "::error::npm serves $v with the integrity $got, not the build's $PACKED"
+            exit 1
+          done
+          echo "::error::the publish of $v started and npm does not serve it: release the next patch version"
+          exit 1
 
   release:
     needs: [build, publish]
