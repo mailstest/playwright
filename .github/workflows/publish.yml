@@ -4,7 +4,9 @@
 # repository's commit and this workflow, so no npm token exists anywhere.
 # npm's trusted publisher names this file and the `npm` environment, so
 # neither is ever renamed. Who may start a run is who may create a v* tag: the
-# repository's tag rulesets.
+# repository's tag rulesets. Who may publish is the environment's required
+# reviewer: the run builds and tests the version, then waits for them, up to 30
+# days. A rejected version is never published, by no later attempt either.
 #
 # The build job installs, type-checks, tests, packs and pack-smokes the
 # tarball, and can mint no token. The publish job, the only one that can,
@@ -72,7 +74,8 @@ jobs:
           name: tarball
           path: ${{ runner.temp }}/pkg/*.tgz
           if-no-files-found: error
-          retention-days: 1
+          # past the 30 days the publish job may wait for its reviewer
+          retention-days: 35
 
   publish:
     needs: build
@@ -83,7 +86,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       id-token: write
-      # the steps of this run's earlier attempts
+      # this run's reviews and the steps of its earlier attempts
       actions: read
     steps:
       - uses: actions/download-artifact@v8
@@ -107,8 +110,9 @@ jobs:
           test "$got" = "$PACKED"
       # Not started: the job or its publish step was skipped, or the job failed
       # before listing the step. Anything else counts as started, a job with no
-      # steps or one whose runner died among it. An attempt that cannot be read
-      # ends the job here, with nothing published
+      # steps or one whose runner died among it, and so does a run its reviewer
+      # ever rejected, whatever that attempt lists. Reviews or an attempt that
+      # cannot be read end the job here, with nothing published
       - name: Did an earlier attempt start the publish
         id: earlier
         env:
@@ -116,6 +120,11 @@ jobs:
         run: |
           set -euo pipefail
           started=false
+          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            rejected=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" | jq 'any(.[]; .state == "rejected")')
+            echo "rejected by the reviewer: $rejected"
+            if [ "$rejected" != false ]; then started=true; fi
+          fi
           for a in $(seq 1 $((GITHUB_RUN_ATTEMPT - 1))); do
             jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$a/jobs?per_page=100")
             was=$(jq -r '
